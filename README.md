@@ -493,3 +493,5 @@ SQLite v3 -> v4 and existing MySQL databases add only desktop_devices.revoked_at
 ### 账号设备生命周期
 
 Desktop 的设备 ID 属于本地安装，普通退出和重连不撤销注册或改变 ID；同账号登录复用原设备、自定义名称和公网地址。手机主动移除使用设备 DELETE 接口，撤销并关闭在线连接。只有官网签名的 `session_started_at_ms` 严格晚于 `revoked_at`，注册事务才恢复原记录；缺少有效登录时间或仅刷新旧会话令牌均不能恢复。官网提供原始会话创建时间，Hub 验证身份并决定设备访问权限，Desktop 不解析该字段。发布顺序为官网、Hub、Desktop；不按设备名称合并或删除历史记录。
+
+Use `SSO_JWT_SUBJECT_ALIASES_FILE` with the private issuer CSV export when rotating subjects to UUIDs. It maps verified UUID subjects to the previously stored `user:<id>` identity. The configured identity claim must be `sub`. Preserve the mapping when maintaining account and device ownership.

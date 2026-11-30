@@ -9,6 +9,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -156,6 +158,28 @@ func TestConfiguredUserClaimCannotBeOverriddenByAccountID(t *testing.T) {
 		delete(claims, claim)
 		if _, err = v.Verify(signJWTClaims(t, key, claims), now); err == nil {
 			t.Fatal("missing configured claim fell back")
+		}
+	}
+}
+
+func TestSSOJWTVerifierPreservesExistingUserForUUIDSubject(t *testing.T) {
+	key, pem := testJWTKey(t)
+	now := time.Now().UTC()
+	const issuer = "https://issuer.example.test"
+	const subject = "6db6f525-a3b8-46e8-b619-57ad5faee37b"
+	aliases := filepath.Join(t.TempDir(), "aliases.csv")
+	if err := os.WriteFile(aliases, []byte("public_sub,legacy_sub\n"+subject+",user:42\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	v, err := NewSSOJWTVerifier(SSOJWTConfig{Issuer: issuer, Audience: "tunnel", PublicKeyPEM: pem, SubjectAliasesFile: aliases})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sub := range []string{"user:42", subject} {
+		token := signJWTClaims(t, key, map[string]any{"iss": issuer, "aud": "tunnel", "sub": sub, "exp": now.Add(time.Hour).Unix()})
+		principal, err := v.Verify(token, now)
+		if err != nil || principal.UserID != "user:42" {
+			t.Fatalf("subject %q resolved to %q: %v", sub, principal.UserID, err)
 		}
 	}
 }

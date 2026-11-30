@@ -21,12 +21,13 @@ var (
 )
 
 type SSOJWTConfig struct {
-	Issuer           string
-	Audience         string
-	UserIDClaim      string
-	AllowAnyAudience bool
-	PublicKeyFile    string
-	PublicKeyPEM     string
+	Issuer             string
+	Audience           string
+	UserIDClaim        string
+	SubjectAliasesFile string
+	AllowAnyAudience   bool
+	PublicKeyFile      string
+	PublicKeyPEM       string
 }
 
 type SSOJWTPrincipal struct {
@@ -43,6 +44,7 @@ type SSOJWTVerifier struct {
 	issuer           string
 	audience         string
 	userIDClaim      string
+	subjectAliases   map[string]string
 	allowAnyAudience bool
 	publicKey        *rsa.PublicKey
 }
@@ -70,10 +72,18 @@ func NewSSOJWTVerifier(config SSOJWTConfig) (*SSOJWTVerifier, error) {
 	if !configured {
 		return nil, errors.New("SSO_JWT_PUBLIC_KEY_FILE or SSO_JWT_PUBLIC_KEY_PEM is required")
 	}
+	aliases, err := loadPublicSubjectAliases(config.SubjectAliasesFile)
+	if err != nil {
+		return nil, err
+	}
+	if aliases != nil && userIDClaim != "sub" {
+		return nil, errors.New("subject aliases require the sub identity claim")
+	}
 	return &SSOJWTVerifier{
 		issuer:           issuer,
 		audience:         audience,
 		userIDClaim:      userIDClaim,
+		subjectAliases:   aliases,
 		allowAnyAudience: config.AllowAnyAudience,
 		publicKey:        publicKey,
 	}, nil
@@ -203,6 +213,9 @@ func (v *SSOJWTVerifier) verify(token string, now time.Time, audience string, al
 		sessionStartedAt = time.UnixMilli(int64(value)).UTC()
 	}
 	userID := readStringClaim(claims, v.userIDClaim)
+	if legacy := v.subjectAliases[userID]; legacy != "" {
+		userID = legacy
+	}
 	if userID == "" {
 		return SSOJWTPrincipal{}, errors.New("missing user id claim")
 	}
