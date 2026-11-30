@@ -136,7 +136,7 @@ GitHub 和 GitLab CI 应分别设置各自仓库对应的 `GO_MODULE_PATH`。同
 | `SSO_JWT_ISSUER` | 必填 | 官网 SSO JWT issuer。 |
 | `SSO_JWT_PUBLIC_KEY_FILE` | 二选一 | 官网 SSO JWT PEM 公钥文件路径。 |
 | `SSO_JWT_PUBLIC_KEY_PEM` | 二选一 | 官网 SSO JWT PEM 公钥内容，支持转义 `\n`。 |
-| `SSO_JWT_AUDIENCE` | 必填 | JWT audience。 |
+| `SSO_JWT_AUDIENCE` | 必填 | 官网通用身份令牌的受众，与签发方配置一致。 |
 | `SSO_JWT_USER_ID_CLAIM` | 必填 | 用作稳定用户标识的 JWT claim 名。 |
 | `SSO_JWT_ALLOW_ANY_AUDIENCE` | `false` | 兼容开关；为 `true` 时跳过 audience 校验，但仍校验签名、issuer 和有效期。 |
 | `SSO_JWT_ALLOW_ANY_ADMIN_ROLE` | `false` | 高风险兼容开关；为 `true` 时任意有效 SSO 用户都获得 Tunnel Hub 管理权限。 |
