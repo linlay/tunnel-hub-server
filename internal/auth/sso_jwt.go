@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
-	"math"
 	"os"
 	"strings"
 	"time"
@@ -31,13 +30,12 @@ type SSOJWTConfig struct {
 }
 
 type SSOJWTPrincipal struct {
-	SessionStartedAt time.Time
-	UserID           string
-	Email            string
-	Name             string
-	Role             string
-	Scope            string
-	ExpiresAt        time.Time
+	UserID    string
+	Email     string
+	Name      string
+	Role      string
+	Scope     string
+	ExpiresAt time.Time
 }
 
 type SSOJWTVerifier struct {
@@ -204,14 +202,6 @@ func (v *SSOJWTVerifier) verify(token string, now time.Time, audience string, al
 	if iat := readNumberClaim(claims, "iat"); iat > 0 && iat > now.Unix()+clockSkewSeconds {
 		return SSOJWTPrincipal{}, errors.New("token issued in the future")
 	}
-	var sessionStartedAt time.Time
-	if raw, exists := claims["session_started_at_ms"]; exists {
-		value, ok := raw.(float64)
-		if !ok || value <= 0 || math.Trunc(value) != value || value > float64(now.Add(time.Duration(clockSkewSeconds)*time.Second).UnixMilli()) {
-			return SSOJWTPrincipal{}, errors.New("invalid login session start time")
-		}
-		sessionStartedAt = time.UnixMilli(int64(value)).UTC()
-	}
 	userID := readStringClaim(claims, v.userIDClaim)
 	if legacy := v.subjectAliases[userID]; legacy != "" {
 		userID = legacy
@@ -220,13 +210,12 @@ func (v *SSOJWTVerifier) verify(token string, now time.Time, audience string, al
 		return SSOJWTPrincipal{}, errors.New("missing user id claim")
 	}
 	return SSOJWTPrincipal{
-		SessionStartedAt: sessionStartedAt,
-		UserID:           userID,
-		Email:            readStringClaim(claims, "email"),
-		Name:             readStringClaim(claims, "name"),
-		Role:             strings.ToLower(readStringClaim(claims, "role")),
-		Scope:            readStringClaim(claims, "scope"),
-		ExpiresAt:        time.Unix(exp, 0).UTC(),
+		UserID:    userID,
+		Email:     readStringClaim(claims, "email"),
+		Name:      readStringClaim(claims, "name"),
+		Role:      strings.ToLower(readStringClaim(claims, "role")),
+		Scope:     readStringClaim(claims, "scope"),
+		ExpiresAt: time.Unix(exp, 0).UTC(),
 	}, nil
 }
 

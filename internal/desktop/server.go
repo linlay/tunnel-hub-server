@@ -218,7 +218,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if payload.PlatformCredential != nil || payload.TunnelSessionID != "" {
-		if payload.PlatformCredential == nil || payload.TunnelSessionID == "" || payload.PlatformCredential.Validate(s.now()) != nil {
+		if payload.Reactivate || payload.PlatformCredential == nil || payload.TunnelSessionID == "" || payload.PlatformCredential.Validate(s.now()) != nil {
 			writeError(w, 400, "invalid credential update")
 			return
 		}
@@ -248,7 +248,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	}
 	result, err := s.registerDesktopDevice(r, principal, payload)
 	if errors.Is(err, store.ErrDesktopDeviceRevoked) {
-		writeError(w, http.StatusForbidden, "Desktop registration is revoked")
+		writeJSON(w, http.StatusForbidden, map[string]string{"code": "desktop_device_revoked", "error": "Desktop registration is revoked"})
 		return
 	}
 	if errors.Is(err, store.ErrDesktopDeviceHostConflict) {
@@ -313,13 +313,13 @@ func (s *Server) registerDesktopDevice(r *http.Request, principal auth.SSOJWTPri
 			return store.RegisterDesktopDeviceResult{}, err
 		}
 		result, err := s.DB.RegisterDesktopDevice(r.Context(), store.RegisterDesktopDeviceInput{
-			SessionStartedAt: principal.SessionStartedAt,
-			DeviceID:         payload.DeviceID,
-			DeviceName:       payload.DeviceName,
-			OwnerUserID:      principal.UserID,
-			OwnerEmail:       principal.Email,
-			OwnerName:        principal.Name,
-			PublicHost:       publicHost,
+			Reactivate:  payload.Reactivate,
+			DeviceID:    payload.DeviceID,
+			DeviceName:  payload.DeviceName,
+			OwnerUserID: principal.UserID,
+			OwnerEmail:  principal.Email,
+			OwnerName:   principal.Name,
+			PublicHost:  publicHost,
 		})
 		if !errors.Is(err, store.ErrDesktopDeviceHostConflict) {
 			return result, err
@@ -479,6 +479,7 @@ type registerPayload struct {
 	TunnelSessionID    string                     `json:"tunnelSessionId,omitempty"`
 	DeviceID           string                     `json:"deviceId"`
 	DeviceName         string                     `json:"deviceName"`
+	Reactivate         bool                       `json:"reactivate,omitempty"`
 }
 
 func (p registerPayload) Validate() error {

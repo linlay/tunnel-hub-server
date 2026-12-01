@@ -67,6 +67,7 @@ type desktopTunnelOpenPayload struct {
 	DeviceID           string                     `json:"deviceId"`
 	Client             string                     `json:"client"`
 	Capabilities       []string                   `json:"capabilities"`
+	ExposureExpiresAt  *time.Time                 `json:"exposureExpiresAt,omitempty"`
 }
 
 func NewRelay(db *store.DB, manager *Manager, logger *slog.Logger, brandID, desktopBaseDomain, webAppBaseDomain string, maxRequestBodyBytes int64) *Relay {
@@ -190,7 +191,8 @@ func (r *Relay) HandleTunnel(w http.ResponseWriter, req *http.Request) {
 		_ = ws.WriteJSON(tunnel.NewErrorResponse(tunnel.NamespaceDesktop, tunnel.TypeTunnelOpen, open.ID, http.StatusServiceUnavailable, "desktop identity verifier is unavailable"))
 		return
 	}
-	principal, err := r.desktopIdentityVerifier.Verify(open.Payload.IdentityToken, time.Now())
+	now := time.Now()
+	principal, err := r.desktopIdentityVerifier.Verify(open.Payload.IdentityToken, now)
 	if err != nil {
 		_ = ws.WriteJSON(tunnel.NewErrorResponse(tunnel.NamespaceDesktop, tunnel.TypeTunnelOpen, open.ID, http.StatusUnauthorized, "invalid identity token"))
 		return
@@ -198,6 +200,16 @@ func (r *Relay) HandleTunnel(w http.ResponseWriter, req *http.Request) {
 	if !r.allowMissingTunnelScope && !principal.HasScope("tunnel") {
 		_ = ws.WriteJSON(tunnel.NewErrorResponse(tunnel.NamespaceDesktop, tunnel.TypeTunnelOpen, open.ID, http.StatusForbidden, "tunnel scope required"))
 		return
+	}
+	expiresAt := principal.ExpiresAt
+	if deadline := open.Payload.ExposureExpiresAt; deadline != nil {
+		if !deadline.After(now) || deadline.After(now.Add(time.Hour+time.Minute)) {
+			_ = ws.WriteJSON(tunnel.NewErrorResponse(tunnel.NamespaceDesktop, tunnel.TypeTunnelOpen, open.ID, http.StatusBadRequest, "invalid Tunnel exposure deadline"))
+			return
+		}
+		if deadline.Before(expiresAt) {
+			expiresAt = *deadline
+		}
 	}
 	device, err := r.DB.GetDesktopDeviceByOwnerAndID(req.Context(), principal.UserID, open.Payload.DeviceID)
 	if err != nil {
@@ -235,7 +247,7 @@ func (r *Relay) HandleTunnel(w http.ResponseWriter, req *http.Request) {
 		OwnerUserID: principal.UserID, DesktopID: device.DeviceID, PlatformCredential: open.Payload.PlatformCredential,
 		RemoteAddr:  clientRemoteAddr,
 		ConnectedAt: dbSession.ConnectedAt,
-	}, principal.ExpiresAt, func() {
+	}, expiresAt, func() {
 		_ = r.DB.EndDesktopSession(context.Background(), dbSession.ID)
 	})
 }

@@ -75,7 +75,7 @@ func TestAccountCredentialUsesUploadedIdentityAndIsolatesDesktops(t *testing.T) 
 	}
 }
 
-func TestAccountDesktopRejoinsOnlyAfterNewLogin(t *testing.T) {
+func TestAccountDesktopRejoinsOnlyAfterExplicitActivation(t *testing.T) {
 	s, db := newDesktopTestServer(t)
 	s.SetPresenceManager(proxy.NewManager())
 	if rec := performRegister(t, s, desktopRegisterBody("same-desktop", "", false), defaultDesktopJWT); rec.Code != 200 {
@@ -88,26 +88,30 @@ func TestAccountDesktopRejoinsOnlyAfterNewLogin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	oldLogin := time.Now().Add(-time.Hour).UnixMilli()
 	if rec := accountAPI(t, s, "DELETE", "/api/desktop/account-devices/same-desktop", defaultDesktopJWT, ""); rec.Code != 204 {
 		t.Fatal(rec.Body.String())
 	}
-	for _, started := range []int64{0, oldLogin} {
-		// Renewing iat must not turn the original login into a new session.
-		for _, issued := range []time.Time{time.Now().Add(-10 * time.Minute), time.Now()} {
-			token := signTestSSOJWT(t, defaultDesktopPrivateKey, testSSOJWTClaims{Issuer: "https://official.example.test", Audience: "tunnel-hub-server", UserID: "42", Scope: "tunnel", Issued: issued, Expires: time.Now().Add(time.Hour), SessionStartedAtMS: started})
-			if rec := performRegister(t, s, desktopRegisterBody("same-desktop", "", false), token); rec.Code != 403 {
-				t.Fatalf("old login restored device: %d %s", rec.Code, rec.Body.String())
-			}
+	newLogin := time.Now().Add(time.Millisecond)
+	token := signTestSSOJWT(t, defaultDesktopPrivateKey, testSSOJWTClaims{Issuer: "https://official.example.test", Audience: "tunnel-hub-server", UserID: "42", Scope: "tunnel", Expires: time.Now().Add(time.Hour), SessionStartedAtMS: newLogin.UnixMilli()})
+	for _, identity := range []string{defaultDesktopJWT, token} {
+		rec := performRegister(t, s, desktopRegisterBody("same-desktop", "", false), identity)
+		if rec.Code != 403 || !strings.Contains(rec.Body.String(), "desktop_device_revoked") {
+			t.Fatalf("background registration restored the device: %d %s", rec.Code, rec.Body.String())
 		}
 	}
-	// A completed subsequent login has a creation time strictly after revocation.
-	newLogin := time.Now().Add(time.Millisecond).UnixMilli()
-	token := signTestSSOJWT(t, defaultDesktopPrivateKey, testSSOJWTClaims{Issuer: "https://official.example.test", Audience: "tunnel-hub-server", UserID: "42", Scope: "tunnel", Expires: time.Now().Add(time.Hour), SessionStartedAtMS: newLogin})
-	for range 10 {
-		if rec := performRegister(t, s, desktopRegisterBody("same-desktop", "", false), token); rec.Code != 200 {
-			t.Fatal(rec.Code, rec.Body.String())
-		}
+	other := signTestSSOJWT(t, defaultDesktopPrivateKey, testSSOJWTClaims{Issuer: "https://official.example.test", Audience: "tunnel-hub-server", UserID: "43", Scope: "tunnel", Expires: time.Now().Add(time.Hour)})
+	activation := `{"deviceId":"same-desktop","reactivate":true}`
+	if rec := performRegister(t, s, activation, other); rec.Code != 200 {
+		t.Fatal(rec.Code, rec.Body.String())
+	}
+	if rec := performRegister(t, s, desktopRegisterBody("same-desktop", "", false), defaultDesktopJWT); rec.Code != 403 {
+		t.Fatal("activation by a different account restored the original device")
+	}
+	if rec := performRegister(t, s, activation, defaultDesktopJWT); rec.Code != 200 {
+		t.Fatal(rec.Code, rec.Body.String())
+	}
+	if rec := performRegister(t, s, desktopRegisterBody("same-desktop", "", false), defaultDesktopJWT); rec.Code != 200 {
+		t.Fatal(rec.Code, rec.Body.String())
 	}
 	restored, err := db.GetDesktopDeviceByOwnerAndID(t.Context(), "42", "same-desktop")
 	if err != nil {

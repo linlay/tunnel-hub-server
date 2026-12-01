@@ -264,6 +264,44 @@ func TestRelayDesktopIdentityExpiryAndConnectionReplacement(t *testing.T) {
 	}
 }
 
+func TestRelayDesktopClosesAtExposureDeadline(t *testing.T) {
+	db := openProxyTestDB(t)
+	manager := NewManager()
+	relay := NewRelay(db, manager, nil, "example", "m.example.test", "example.test", 64<<20)
+	token := configureProxyDesktopIdentityClaims(t, relay, "user-1", "tunnel", time.Now().Add(time.Hour))
+	_, err := db.RegisterDesktopDevice(t.Context(), store.RegisterDesktopDeviceInput{DeviceID: "mac-lan", OwnerUserID: "user-1", PublicHost: "desk.m.example.test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(relay.HandleTunnel))
+	defer server.Close()
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for _, want := range []int{0, http.StatusBadRequest} {
+		ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ws.Close()
+		if err := ws.WriteJSON(desktopTunnelOpenFrame{
+			V: tunnel.ProtocolVersion, NS: tunnel.NamespaceDesktop, Frame: tunnel.FrameRequest, Type: tunnel.TypeTunnelOpen, ID: "window",
+			Payload: desktopTunnelOpenPayload{IdentityToken: token, DeviceID: "mac-lan", ExposureExpiresAt: &deadline},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var response tunnel.StreamResponse
+		if err := ws.ReadJSON(&response); err != nil || response.Code != want {
+			t.Fatalf("open response=%+v err=%v want=%d", response, err, want)
+		}
+		if want == 0 {
+			_ = ws.SetReadDeadline(time.Now().Add(3 * time.Second))
+			_, _, err = ws.ReadMessage()
+			if !websocket.IsCloseError(err, websocket.ClosePolicyViolation) {
+				t.Fatalf("expected exposure deadline to close connection, got %v", err)
+			}
+		}
+	}
+}
+
 func TestRelayTunnelTrustedProxyRemoteAddrPersistsToSessionAndManager(t *testing.T) {
 	db := openProxyTestDB(t)
 	manager := NewManager()
