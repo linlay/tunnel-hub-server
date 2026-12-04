@@ -92,12 +92,15 @@ func TestAccountDesktopRejoinsOnlyAfterNewLogin(t *testing.T) {
 	if rec := accountAPI(t, s, "DELETE", "/api/desktop/account-devices/same-desktop", defaultDesktopJWT, ""); rec.Code != 204 {
 		t.Fatal(rec.Body.String())
 	}
+	const manualOpen = `{"deviceId":"same-desktop","reactivate":true}`
 	for _, started := range []int64{0, oldLogin} {
 		// Renewing iat must not turn the original login into a new session.
 		for _, issued := range []time.Time{time.Now().Add(-10 * time.Minute), time.Now()} {
 			token := signTestSSOJWT(t, defaultDesktopPrivateKey, testSSOJWTClaims{Issuer: "https://official.example.test", Audience: "tunnel-hub-server", UserID: "42", Scope: "tunnel", Issued: issued, Expires: time.Now().Add(time.Hour), SessionStartedAtMS: started})
-			if rec := performRegister(t, s, desktopRegisterBody("same-desktop", "", false), token); rec.Code != 403 {
-				t.Fatalf("old login restored device: %d %s", rec.Code, rec.Body.String())
+			for _, body := range []string{desktopRegisterBody("same-desktop", "", false), manualOpen} {
+				if rec := performRegister(t, s, body, token); rec.Code != 403 {
+					t.Fatalf("old login restored device: %d %s", rec.Code, rec.Body.String())
+				}
 			}
 		}
 	}
@@ -105,7 +108,7 @@ func TestAccountDesktopRejoinsOnlyAfterNewLogin(t *testing.T) {
 	newLogin := time.Now().Add(time.Millisecond).UnixMilli()
 	token := signTestSSOJWT(t, defaultDesktopPrivateKey, testSSOJWTClaims{Issuer: "https://official.example.test", Audience: "tunnel-hub-server", UserID: "42", Scope: "tunnel", Expires: time.Now().Add(time.Hour), SessionStartedAtMS: newLogin})
 	for range 10 {
-		if rec := performRegister(t, s, desktopRegisterBody("same-desktop", "", false), token); rec.Code != 200 {
+		if rec := performRegister(t, s, manualOpen, token); rec.Code != 200 {
 			t.Fatal(rec.Code, rec.Body.String())
 		}
 	}
