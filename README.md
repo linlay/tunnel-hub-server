@@ -476,6 +476,22 @@ make test-all
 
 提交前至少运行 `make test-all` 和 `make verify-neutral`。协议、转发、鉴权、配置、存储相关改动需要补充或更新对应 `*_test.go`。
 
+### Tunnel Hub Auditor
+
+Auditor 将已有的 15 个回归用例按 `tunnel`、`desktop`、`webapp`、`attachment`、`share` 分组。它运行当前检出中的测试，用例使用合成数据，并按需创建临时 SQLite 和回环监听。需要 Go 1.25 或更高版本以及 Git。首次运行可能需要下载 Go 模块。
+
+在 `tunnel-hub-server` 目录执行 `GOTOOLCHAIN=local go run ./cmd/auditor serve`，打开终端打印的 `http://127.0.0.1:5196/`。页面可运行单项、一个分组或全部用例，实时显示已完成数量，并可展开 Go 测试证据、下载 JSON 报告。工作台只监听回环地址，每次运行一批。页面刷新可接着查看当前进度或最近一轮结果。结果在本次服务运行期间保留，需长期留存时可下载。端口使用 `serve -port 5196` 设置，`-port 0` 自动选空闲端口。
+
+```bash
+# 在 tunnel-hub-server 目录执行
+GOTOOLCHAIN=local go run ./cmd/auditor list
+mkdir -p .local
+GOTOOLCHAIN=local go run ./cmd/auditor run -only T01,webapp > .local/tunnel-audit.json
+GOTOOLCHAIN=local go run ./cmd/auditor inspect .local/tunnel-audit.json
+```
+
+省略 `-only` 运行全部用例。报告包含 Git 提交、工作树状态、用例预期、测试文件摘要、测试事件和退出码。`inspect` 根据保存的事件复核判定，支持路径或 `-`（标准输入）。明确失败、跳过、未运行和证据不足分别记录。`run` 和 `inspect` 仅在全部选中用例通过时返回 0。报告反映当前检出的本机回归结果。部署环境的网关、证书、MySQL 和实际 Desktop 客户端需要各自的验收证据。
+
 ### Account mobile routes
 
 Hub owns Desktop membership, names, revocation and live Tunnel presence. GET `/api/desktop/account-devices` returns the current account's valid Desktops with online state; PATCH/DELETE `/api/desktop/account-devices/{deviceId}` rename/unbind them. Desktop registration reuses its persisted device ID and canonical OAuth SSO identity, without calling Identity for a second device registration.
