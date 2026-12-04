@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tunnel Hub Auditor</title>
+  <link rel="stylesheet" href="/workbench.css">
+  <script src="/workbench.js" defer></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="page header-layout">
+      <div>
+        <p class="environment">本机回归 · 临时 SQLite</p>
+        <h1>Tunnel Hub Auditor</h1>
+      </div>
+      <div class="actions">
+        <button id="download" class="secondary" hidden>下载 JSON</button>
+        <button id="run-all" class="primary" data-run="" disabled>运行全部</button>
+      </div>
+    </div>
+  </header>
+  <main class="page">
+    <section class="run-summary" aria-labelledby="run-heading">
+      <div class="summary-text">
+        <div>
+          <h2 id="run-heading">运行状态</h2>
+          <p id="run-status" role="status">正在读取用例…</p>
+        </div>
+        <p id="run-meta"></p>
+      </div>
+      <progress id="run-progress" aria-label="选中用例完成进度" hidden></progress>
+      <p id="error" role="alert" hidden></p>
+    </section>
+    <div id="groups"></div>
+  </main>
+</body>
+</html>

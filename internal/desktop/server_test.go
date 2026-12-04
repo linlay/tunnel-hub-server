@@ -366,7 +366,7 @@ func TestDesktopRegistrationTunnelWebSocketIntegration(t *testing.T) {
 	}))
 	defer server.Close()
 
-	registration := postRegisterHTTP(t, server.URL, desktopRegisterBody("mac-mini", "", false))
+	registration := postRegisterHTTP(t, server.URL, `{"deviceId":"mac-mini","deviceName":"Test Desktop","reactivate":true}`)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go runFakeDesktopBroker(t, ctx, server.URL, defaultDesktopJWT)
@@ -957,16 +957,15 @@ func runFakeDesktopBroker(t *testing.T, ctx context.Context, relayURL, token str
 		return
 	}
 	defer ws.Close()
-	open := tunnel.NewStreamRequest(tunnel.NamespaceDesktop, tunnel.FrameRequest, tunnel.TypeTunnelOpen, "tun_test", &tunnel.StreamPayload{
-		IdentityToken: token,
-		DeviceID:      "mac-mini",
-		Client:        "example-desktop",
-		Capabilities: []string{
-			"desktop.websocket",
-			"webapp.http",
-			"webapp.websocket",
+	open := map[string]any{
+		"v": 1, "ns": "d", "frame": "request", "type": "tunnel.open", "id": "tun_test",
+		"payload": map[string]any{
+			"identityToken": token, "deviceId": "mac-mini", "client": "example-desktop",
+			"capabilities":       []string{"desktop.websocket", "webapp.http", "webapp.websocket"},
+			"platformCredential": platformFixture("local-mac"),
+			"exposureExpiresAt":  time.Now().UTC().Add(time.Hour).Format(time.RFC3339Nano),
 		},
-	})
+	}
 	if err := ws.WriteJSON(open); err != nil {
 		t.Errorf("fake desktop write tunnel.open: %v", err)
 		return

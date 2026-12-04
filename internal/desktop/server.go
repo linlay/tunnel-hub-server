@@ -475,6 +475,8 @@ func (s *Server) writeInternal(w http.ResponseWriter, message string, err error)
 }
 
 type registerPayload struct {
+	// Manual-open intent only. Restoration still requires a verified new login.
+	Reactivate         bool                       `json:"reactivate,omitempty"`
 	PlatformCredential *tunnel.PlatformCredential `json:"platformCredential,omitempty"`
 	TunnelSessionID    string                     `json:"tunnelSessionId,omitempty"`
 	DeviceID           string                     `json:"deviceId"`
