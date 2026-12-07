@@ -391,10 +391,12 @@ HTML 的普通 preview 请求重定向到独立附件页；`?embed=1&assetSet=<�
 curl -X PUT https://hub.example.test/api/desktop/devices/mac-mini/webapps/notes \
   -H "Authorization: Bearer $OFFICIAL_SSO_JWT" \
   -H "Content-Type: application/json" \
-  -d '{"targetUrl":"http://127.0.0.1:5173","active":true}'
+  -d '{"targetUrl":"http://127.0.0.1:5173","active":true,"renew":true}'
 ```
 
-同一路径的已鉴权 `GET` 只读查询当前所有者已有的 active 发布，不注册或更新路由；响应新增 `webAppId`，供分享绑定使用。未知、其他用户、已撤销设备或停止发布的绑定统一不可取得，且不返回分享公开响应中的 owner 或 upstream。
+主动发布使用 `renew: true`。Hub 从发布成功起开放一小时，返回原公网地址和 `expiresAt`。省略 `renew` 时，已启用且未到期的发布只同步目标地址。取消发布使用 `active: false`。同一路径的已鉴权 `GET` 查询当前所有者仍有效的发布，`webAppId` 供分享绑定使用。
+
+到期后公网入口返回 404，已接入的转发流按接入时的截止时间关闭。升级顺序为 Hub、Desktop。旧发布保留原地址，使用新版 Desktop 重新发布后恢复访问。
 
 上传附件到 Desktop chat：
 
@@ -498,7 +500,7 @@ Hub owns Desktop membership, names, revocation and live Tunnel presence. GET `/a
 
 POST `/api/desktop/route-credentials` accepts only `targetDesktopId` with the official SSO bearer proof. The configured `SSO_JWT_USER_ID_CLAIM` determines the owner; `account_id` never overrides it. The response returns that live Desktop's uploaded original Platform credential, local `platformDeviceId`, expiry and exact WebSocket endpoint with `subprotocol` transport. Offline returns 409; a missing/expired uploaded credential returns 503; other owners are denied. Responses use `Cache-Control: no-store`.
 
-手动开启时，Desktop 可以在设备注册请求中携带布尔字段 `reactivate`。Hub 沿用现有注册与撤销恢复规则。`tunnel.open.payload` 可以携带带时区的 RFC 3339 时间戳 `exposureExpiresAt`；重连沿用本次开放的原截止时间。Hub 在开放截止、身份到期和握手后一小时三者中的最早时刻关闭连接。省略该字段时沿用身份到期时间。时间格式错误或已到期时，Hub 在建立会话前返回协议错误 400。
+手动开启时，Desktop 可以发送 `reactivate` 恢复设备注册。当前 Desktop 会在身份凭据到期后用有效凭据重连。兼容仍发送 `exposureExpiresAt` 的旧 Desktop，连接在该截止时间、身份到期和握手后一小时三者中的最早时刻结束。待支持的 Desktop 版本全部停止发送该字段后，删除旧握手分支。
 
 Desktop uploads optional `platformCredential: {token, platformDeviceId, expiresAt}` in `tunnel.open`. It refreshes the same live connection with POST `/api/desktop/devices/register` using `{deviceId, tunnelSessionId, platformCredential}` and its current official bearer proof. An update cannot register a computer, replace another session, change the local Identity device or overwrite a newer expiry. The existing Manager lock owns credentials; disconnect/replacement/revocation removes their accessibility. The Hub validates structural fields; Desktop/Platform validates the original Identity signature. No business credential is stored in the database or minted by the Hub.
 

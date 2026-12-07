@@ -18,7 +18,10 @@ var (
 	ErrNotFound                  = errors.New("not found")
 	ErrDesktopDeviceRevoked      = errors.New("desktop device is revoked")
 	ErrDesktopDeviceHostConflict = errors.New("desktop device host already exists")
+	ErrDesktopWebAppUnavailable  = errors.New("webapp publication is inactive or expired")
 )
+
+const desktopWebAppPublicationDuration = time.Hour
 
 type DB struct {
 	sql      *sql.DB
@@ -66,15 +69,16 @@ type DesktopDevice struct {
 }
 
 type DesktopWebApp struct {
-	ID         string    `json:"id"`
-	DeviceKey  string    `json:"-"`
-	Name       string    `json:"name"`
-	RouteID    string    `json:"routeId"`
-	PublicHost string    `json:"publicHost"`
-	TargetURL  string    `json:"targetUrl"`
-	Active     bool      `json:"active"`
-	CreatedAt  time.Time `json:"createdAt"`
-	UpdatedAt  time.Time `json:"updatedAt"`
+	ID         string     `json:"id"`
+	DeviceKey  string     `json:"-"`
+	Name       string     `json:"name"`
+	RouteID    string     `json:"routeId"`
+	PublicHost string     `json:"publicHost"`
+	TargetURL  string     `json:"targetUrl"`
+	Active     bool       `json:"active"`
+	CreatedAt  time.Time  `json:"createdAt"`
+	UpdatedAt  time.Time  `json:"updatedAt"`
+	ExpiresAt  *time.Time `json:"expiresAt,omitempty"`
 }
 
 type TrafficEvent struct {
@@ -124,6 +128,7 @@ type RegisterDesktopWebAppInput struct {
 	PublicHost  string
 	TargetURL   string
 	Active      bool
+	Renew       bool
 }
 
 type RegisterDesktopWebAppResult struct {
@@ -562,7 +567,16 @@ func (db *DB) RegisterDesktopWebApp(ctx context.Context, input RegisterDesktopWe
 		return RegisterDesktopWebAppResult{}, ErrDesktopDeviceRevoked
 	}
 	webApp, err := getDesktopWebAppByDeviceAndNameTx(ctx, tx, device.DeviceKey, input.Name)
+	now := databaseTime(time.Now())
+	var expiresAt *time.Time
+	if input.Active && input.Renew {
+		deadline := now.Add(desktopWebAppPublicationDuration)
+		expiresAt = &deadline
+	}
 	if errors.Is(err, ErrNotFound) {
+		if input.Active && expiresAt == nil {
+			return RegisterDesktopWebAppResult{}, ErrDesktopWebAppUnavailable
+		}
 		if err := ensurePublicHostAvailableTx(ctx, tx, input.PublicHost); err != nil {
 			return RegisterDesktopWebAppResult{}, err
 		}
@@ -570,7 +584,7 @@ func (db *DB) RegisterDesktopWebApp(ctx context.Context, input RegisterDesktopWe
 		if err != nil {
 			return RegisterDesktopWebAppResult{}, db.desktopHostError(err)
 		}
-		webApp, err := insertDesktopWebAppTx(ctx, tx, device.DeviceKey, input.Name, route)
+		webApp, err := insertDesktopWebAppTx(ctx, tx, device.DeviceKey, input.Name, route, expiresAt)
 		if err != nil {
 			return RegisterDesktopWebAppResult{}, db.desktopHostError(err)
 		}
@@ -584,11 +598,18 @@ func (db *DB) RegisterDesktopWebApp(ctx context.Context, input RegisterDesktopWe
 		return RegisterDesktopWebAppResult{}, err
 	}
 
-	route, err := updateDesktopWebAppRouteTx(ctx, tx, webApp.RouteID, webApp.PublicHost, input.TargetURL, input.Active)
+	syncOnly := input.Active && !input.Renew
+	if syncOnly {
+		if !webApp.Active || webApp.ExpiresAt == nil || !webApp.ExpiresAt.After(now) {
+			return RegisterDesktopWebAppResult{}, ErrDesktopWebAppUnavailable
+		}
+		expiresAt = webApp.ExpiresAt
+	}
+	route, err := updateDesktopWebAppRouteTx(ctx, tx, webApp.RouteID, webApp.PublicHost, input.TargetURL, input.Active, syncOnly)
 	if err != nil {
 		return RegisterDesktopWebAppResult{}, err
 	}
-	webApp, err = updateDesktopWebAppTx(ctx, tx, webApp.ID, route)
+	webApp, err = updateDesktopWebAppTx(ctx, tx, webApp.ID, route, expiresAt)
 	if err != nil {
 		return RegisterDesktopWebAppResult{}, err
 	}
@@ -601,7 +622,7 @@ func (db *DB) RegisterDesktopWebApp(ctx context.Context, input RegisterDesktopWe
 
 func (db *DB) ListDesktopWebApps(ctx context.Context) ([]DesktopWebApp, error) {
 	rows, err := db.sql.QueryContext(ctx, `
-		SELECT id, device_id, name, route_id, public_host, target_url, active, created_at, updated_at
+		SELECT id, device_id, name, route_id, public_host, target_url, active, created_at, updated_at, expires_at
 		FROM desktop_webapps ORDER BY updated_at DESC
 	`)
 	if err != nil {
@@ -620,26 +641,26 @@ func (db *DB) ListDesktopWebApps(ctx context.Context) ([]DesktopWebApp, error) {
 }
 
 func (db *DB) GetActiveDesktopWebAppRouteByHost(ctx context.Context, host string) (DesktopWebAppRoute, error) {
-	return scanDesktopWebAppRoute(db.sql.QueryRowContext(ctx, activeDesktopWebAppRouteQuery+` AND w.public_host = ?`, tunnel.NormalizeHost(host)))
+	return scanDesktopWebAppRoute(db.sql.QueryRowContext(ctx, activeDesktopWebAppRouteQuery+` AND w.public_host = ?`, databaseTime(time.Now()), tunnel.NormalizeHost(host)))
 }
 
 func (db *DB) GetActiveDesktopWebAppRouteByID(ctx context.Context, id string) (DesktopWebAppRoute, error) {
-	return scanDesktopWebAppRoute(db.sql.QueryRowContext(ctx, activeDesktopWebAppRouteQuery+` AND w.id = ?`, id))
+	return scanDesktopWebAppRoute(db.sql.QueryRowContext(ctx, activeDesktopWebAppRouteQuery+` AND w.id = ?`, databaseTime(time.Now()), id))
 }
 
 func (db *DB) GetActiveOwnedDesktopWebAppRoute(ctx context.Context, owner, deviceID, name string) (DesktopWebAppRoute, error) {
-	return scanDesktopWebAppRoute(db.sql.QueryRowContext(ctx, activeDesktopWebAppRouteQuery+` AND d.owner_user_id = ? AND d.display_device_id = ? AND w.name = ?`, owner, deviceID, name))
+	return scanDesktopWebAppRoute(db.sql.QueryRowContext(ctx, activeDesktopWebAppRouteQuery+` AND d.owner_user_id = ? AND d.display_device_id = ? AND w.name = ?`, databaseTime(time.Now()), owner, deviceID, name))
 }
 
 const activeDesktopWebAppRouteQuery = `
 		SELECT
 			d.device_id, d.display_device_id, d.device_name, d.owner_user_id, d.owner_email, d.owner_name, d.public_host, d.created_at, d.updated_at,
-			w.id, w.device_id, w.name, w.route_id, w.public_host, w.target_url, w.active, w.created_at, w.updated_at,
+			w.id, w.device_id, w.name, w.route_id, w.public_host, w.target_url, w.active, w.created_at, w.updated_at, w.expires_at,
 			r.id, r.public_host, r.target_url, r.token_id, r.active, r.created_at, r.updated_at
 		FROM desktop_webapps w
 		JOIN desktop_devices d ON d.device_id = w.device_id
 		JOIN routes r ON r.id = w.route_id
-		WHERE w.active = 1 AND r.active = 1 AND d.revoked_at IS NULL
+		WHERE w.active = 1 AND r.active = 1 AND d.revoked_at IS NULL AND w.expires_at > ?
 	`
 
 func scanDesktopWebAppRoute(row rowScanner) (DesktopWebAppRoute, error) {
@@ -651,7 +672,7 @@ func scanDesktopWebAppRoute(row rowScanner) (DesktopWebAppRoute, error) {
 		&result.Device.PublicHost, &result.Device.CreatedAt, &result.Device.UpdatedAt,
 		&result.WebApp.ID, &result.WebApp.DeviceKey, &result.WebApp.Name, &result.WebApp.RouteID,
 		&result.WebApp.PublicHost, &result.WebApp.TargetURL, &result.WebApp.Active,
-		&result.WebApp.CreatedAt, &result.WebApp.UpdatedAt,
+		&result.WebApp.CreatedAt, &result.WebApp.UpdatedAt, &result.WebApp.ExpiresAt,
 		&result.Route.ID, &result.Route.PublicHost, &result.Route.TargetURL, &routeTokenID,
 		&result.Route.Active, &result.Route.CreatedAt, &result.Route.UpdatedAt,
 	); err != nil {
@@ -1022,13 +1043,14 @@ func insertRouteTx(ctx context.Context, tx *sql.Tx, publicHost, targetURL string
 	return route, err
 }
 
-func updateDesktopWebAppRouteTx(ctx context.Context, tx *sql.Tx, id, publicHost, targetURL string, active bool) (Route, error) {
+func updateDesktopWebAppRouteTx(ctx context.Context, tx *sql.Tx, id, publicHost, targetURL string, active, syncOnly bool) (Route, error) {
 	now := databaseTime(time.Now())
+	host := tunnel.NormalizeHost(publicHost)
 	result, err := tx.ExecContext(ctx, `
 		UPDATE routes
 		SET public_host = ?, target_url = ?, token_id = ?, active = ?, updated_at = ?
-		WHERE id = ?
-	`, tunnel.NormalizeHost(publicHost), strings.TrimSpace(targetURL), nil, active, now, id)
+		WHERE id = ? AND (? OR (active = 1 AND public_host = ? AND token_id IS NULL))
+	`, host, strings.TrimSpace(targetURL), nil, active, now, id, !syncOnly, host)
 	if err != nil {
 		return Route{}, err
 	}
@@ -1037,6 +1059,9 @@ func updateDesktopWebAppRouteTx(ctx context.Context, tx *sql.Tx, id, publicHost,
 		return Route{}, err
 	}
 	if affected == 0 {
+		if syncOnly {
+			return Route{}, ErrDesktopWebAppUnavailable
+		}
 		return Route{}, ErrNotFound
 	}
 	return getRouteByIDTx(ctx, tx, id)
@@ -1085,13 +1110,13 @@ func getDesktopDeviceByPublicHostTx(ctx context.Context, tx *sql.Tx, publicHost 
 
 func getDesktopWebAppByDeviceAndNameTx(ctx context.Context, tx *sql.Tx, deviceKey, name string) (DesktopWebApp, error) {
 	row := tx.QueryRowContext(ctx, `
-		SELECT id, device_id, name, route_id, public_host, target_url, active, created_at, updated_at
+		SELECT id, device_id, name, route_id, public_host, target_url, active, created_at, updated_at, expires_at
 		FROM desktop_webapps WHERE device_id = ? AND name = ?
 	`, strings.TrimSpace(deviceKey), strings.TrimSpace(name))
 	return scanDesktopWebApp(row)
 }
 
-func insertDesktopWebAppTx(ctx context.Context, tx *sql.Tx, deviceKey, name string, route Route) (DesktopWebApp, error) {
+func insertDesktopWebAppTx(ctx context.Context, tx *sql.Tx, deviceKey, name string, route Route, expiresAt *time.Time) (DesktopWebApp, error) {
 	now := databaseTime(time.Now())
 	webApp := DesktopWebApp{
 		ID:         newID("webapp"),
@@ -1103,21 +1128,22 @@ func insertDesktopWebAppTx(ctx context.Context, tx *sql.Tx, deviceKey, name stri
 		Active:     route.Active,
 		CreatedAt:  now,
 		UpdatedAt:  now,
+		ExpiresAt:  expiresAt,
 	}
 	_, err := tx.ExecContext(ctx, `
-		INSERT INTO desktop_webapps (id, device_id, name, route_id, public_host, target_url, active, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, webApp.ID, webApp.DeviceKey, webApp.Name, webApp.RouteID, webApp.PublicHost, webApp.TargetURL, webApp.Active, webApp.CreatedAt, webApp.UpdatedAt)
+		INSERT INTO desktop_webapps (id, device_id, name, route_id, public_host, target_url, active, created_at, updated_at, expires_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, webApp.ID, webApp.DeviceKey, webApp.Name, webApp.RouteID, webApp.PublicHost, webApp.TargetURL, webApp.Active, webApp.CreatedAt, webApp.UpdatedAt, webApp.ExpiresAt)
 	return webApp, err
 }
 
-func updateDesktopWebAppTx(ctx context.Context, tx *sql.Tx, id string, route Route) (DesktopWebApp, error) {
+func updateDesktopWebAppTx(ctx context.Context, tx *sql.Tx, id string, route Route, expiresAt *time.Time) (DesktopWebApp, error) {
 	now := databaseTime(time.Now())
 	result, err := tx.ExecContext(ctx, `
 		UPDATE desktop_webapps
-		SET route_id = ?, public_host = ?, target_url = ?, active = ?, updated_at = ?
+		SET route_id = ?, public_host = ?, target_url = ?, active = ?, updated_at = ?, expires_at = ?
 		WHERE id = ?
-	`, route.ID, route.PublicHost, route.TargetURL, route.Active, now, strings.TrimSpace(id))
+	`, route.ID, route.PublicHost, route.TargetURL, route.Active, now, expiresAt, strings.TrimSpace(id))
 	if err != nil {
 		return DesktopWebApp{}, err
 	}
@@ -1129,7 +1155,7 @@ func updateDesktopWebAppTx(ctx context.Context, tx *sql.Tx, id string, route Rou
 		return DesktopWebApp{}, ErrNotFound
 	}
 	row := tx.QueryRowContext(ctx, `
-		SELECT id, device_id, name, route_id, public_host, target_url, active, created_at, updated_at
+		SELECT id, device_id, name, route_id, public_host, target_url, active, created_at, updated_at, expires_at
 		FROM desktop_webapps WHERE id = ?
 	`, strings.TrimSpace(id))
 	return scanDesktopWebApp(row)
@@ -1226,6 +1252,7 @@ func scanDesktopWebApp(row rowScanner) (DesktopWebApp, error) {
 		&webApp.Active,
 		&webApp.CreatedAt,
 		&webApp.UpdatedAt,
+		&webApp.ExpiresAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return DesktopWebApp{}, ErrNotFound

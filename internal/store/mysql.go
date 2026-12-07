@@ -126,6 +126,14 @@ func (db *DB) migrateMySQL(ctx context.Context, resourceDir string) error {
 			return fmt.Errorf("add MySQL Desktop revocation: %w", err)
 		}
 	}
+	if err := db.sql.QueryRowContext(ctx, `SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'desktop_webapps' AND column_name = 'expires_at'`).Scan(&columns); err != nil {
+		return fmt.Errorf("inspect MySQL WebApp expiry schema: %w", err)
+	}
+	if columns == 0 {
+		if _, err := db.sql.ExecContext(ctx, `ALTER TABLE desktop_webapps ADD COLUMN expires_at DATETIME(6) NULL`); err != nil {
+			return fmt.Errorf("add MySQL WebApp expiry: %w", err)
+		}
+	}
 	if err := db.verifyShareTables(ctx); err != nil {
 		return err
 	}

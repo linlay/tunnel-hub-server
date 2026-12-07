@@ -346,6 +346,7 @@ func TestConsoleAggregationEndpoints(t *testing.T) {
 		PublicHost:  "abcdefghijk23-wa.example.test",
 		TargetURL:   "http://127.0.0.1:5173",
 		Active:      true,
+		Renew:       true,
 	})
 	if err != nil {
 		t.Fatalf("register webapp: %v", err)

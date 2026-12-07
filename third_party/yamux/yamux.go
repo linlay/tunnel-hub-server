@@ -34,12 +34,11 @@ type Stream struct {
 	id      uint64
 	session *Session
 
-	readMu sync.Mutex
-	read   []byte
-	readCh chan []byte
-
-	closeOnce sync.Once
-	closed    atomic.Bool
+	readMu   sync.Mutex
+	read     []byte
+	readCh   chan []byte
+	readDone chan struct{}
+	closed   atomic.Bool
 }
 
 func Server(conn net.Conn) (*Session, error) {
@@ -199,9 +198,10 @@ func (s *Session) removeStream(id uint64) {
 
 func newStream(id uint64, session *Session) *Stream {
 	return &Stream{
-		id:      id,
-		session: session,
-		readCh:  make(chan []byte, 64),
+		id:       id,
+		session:  session,
+		readCh:   make(chan []byte, 64),
+		readDone: make(chan struct{}),
 	}
 }
 
@@ -209,11 +209,16 @@ func (s *Stream) Read(p []byte) (int, error) {
 	s.readMu.Lock()
 	defer s.readMu.Unlock()
 	for len(s.read) == 0 {
-		payload, ok := <-s.readCh
-		if !ok {
-			return 0, io.EOF
+		select {
+		case s.read = <-s.readCh:
+		case <-s.readDone:
+			// Deliver buffered frames before EOF when the peer closes normally.
+			select {
+			case s.read = <-s.readCh:
+			default:
+				return 0, io.EOF
+			}
 		}
-		s.read = payload
 	}
 	n := copy(p, s.read)
 	s.read = s.read[n:]
@@ -240,26 +245,25 @@ func (s *Stream) Write(p []byte) (int, error) {
 }
 
 func (s *Stream) Close() error {
-	var err error
-	s.closeOnce.Do(func() {
-		s.closed.Store(true)
-		err = s.session.writeFrame(frameClose, s.id, nil)
-		s.session.removeStream(s.id)
-		close(s.readCh)
-	})
-	return err
+	if !s.closeLocal() {
+		return nil
+	}
+	s.session.removeStream(s.id)
+	return s.session.writeFrame(frameClose, s.id, nil)
 }
 
-func (s *Stream) closeLocal() {
-	s.closeOnce.Do(func() {
-		s.closed.Store(true)
-		close(s.readCh)
-	})
+func (s *Stream) closeLocal() bool {
+	if !s.closed.CompareAndSwap(false, true) {
+		return false
+	}
+	close(s.readDone)
+	return true
 }
 
 func (s *Stream) push(payload []byte) {
 	select {
 	case s.readCh <- payload:
+	case <-s.readDone:
 	case <-s.session.closed:
 	}
 }

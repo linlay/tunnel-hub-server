@@ -258,7 +258,7 @@ func TestRegisterDesktopWebAppCreatesWARoute(t *testing.T) {
 	server, db := newDesktopTestServer(t)
 	_ = decodeRegisterResponse(t, performRegister(t, server, desktopRegisterBody("mac-mini", "", false), defaultDesktopJWT).Body)
 
-	rec := performRegisterWebApp(t, server, "mac-mini", "notes", `{"targetUrl":"http://127.0.0.1:5173"}`, defaultDesktopJWT)
+	rec := performRegisterWebApp(t, server, "mac-mini", "notes", `{"targetUrl":"http://127.0.0.1:5173","renew":true}`, defaultDesktopJWT)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("webapp status = %d body = %s", rec.Code, rec.Body.String())
 	}
@@ -736,21 +736,8 @@ func TestDesktopMobileWebAppUnknownHostDoesNotSetSessionCookie(t *testing.T) {
 	}
 }
 
-func TestDesktopRegistrationWebAppHTTPIntegration(t *testing.T) {
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.RequestURI() != "/hello?source=wa" {
-			http.Error(w, "unexpected upstream path: "+r.URL.RequestURI(), http.StatusBadRequest)
-			return
-		}
-		if r.Header.Get("X-Forwarded-Host") == "" {
-			http.Error(w, "missing forwarded host", http.StatusBadRequest)
-			return
-		}
-		w.Header().Set("X-WebApp", "ok")
-		_, _ = w.Write([]byte("hello webapp"))
-	}))
-	defer upstream.Close()
-
+func newWebAppRegistrationTestRelay(t *testing.T) (*store.DB, *proxy.Manager, *httptest.Server) {
+	t.Helper()
 	db := openDesktopTestDB(t)
 	manager := proxy.NewManager()
 	cfg := desktopTestConfig(t)
@@ -771,10 +758,29 @@ func TestDesktopRegistrationWebAppHTTPIntegration(t *testing.T) {
 			relay.HandlePublic(w, r)
 		}
 	}))
-	defer server.Close()
+	t.Cleanup(server.Close)
+	return db, manager, server
+}
+
+func TestDesktopRegistrationWebAppHTTPIntegration(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.RequestURI() != "/hello?source=wa" {
+			http.Error(w, "unexpected upstream path: "+r.URL.RequestURI(), http.StatusBadRequest)
+			return
+		}
+		if r.Header.Get("X-Forwarded-Host") == "" {
+			http.Error(w, "missing forwarded host", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("X-WebApp", "ok")
+		_, _ = w.Write([]byte("hello webapp"))
+	}))
+	defer upstream.Close()
+
+	db, manager, server := newWebAppRegistrationTestRelay(t)
 
 	registration := postRegisterHTTP(t, server.URL, desktopRegisterBody("mac-mini", "", false))
-	webApp := postRegisterWebAppHTTP(t, server.URL, "mac-mini", "notes", `{"targetUrl":"`+upstream.URL+`"}`)
+	webApp := postRegisterWebAppHTTP(t, server.URL, "mac-mini", "notes", `{"targetUrl":"`+upstream.URL+`","renew":true}`)
 
 	assertOffline := func() {
 		t.Helper()
@@ -859,30 +865,10 @@ func TestDesktopRegistrationWebAppWebSocketIntegration(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	db := openDesktopTestDB(t)
-	manager := proxy.NewManager()
-	cfg := desktopTestConfig(t)
-	relay := proxy.NewRelay(db, manager, nil, "example", cfg.DesktopPublicBaseDomain, cfg.WebAppPublicBaseDomain, 64<<20)
-	verifier := desktopTestVerifier(t, cfg)
-	relay.SetDesktopIdentityVerifier(verifier, cfg.SSOJWTAllowMissingScope)
-	desktopServer, err := NewServer(db, cfg, nil, verifier)
-	if err != nil {
-		t.Fatalf("new desktop server: %v", err)
-	}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.URL.Path == "/tunnel":
-			relay.HandleTunnel(w, r)
-		case strings.HasPrefix(r.URL.Path, "/api/desktop"):
-			desktopServer.ServeHTTP(w, r)
-		default:
-			relay.HandlePublic(w, r)
-		}
-	}))
-	defer server.Close()
+	db, manager, server := newWebAppRegistrationTestRelay(t)
 
 	registration := postRegisterHTTP(t, server.URL, desktopRegisterBody("mac-mini", "", false))
-	webApp := postRegisterWebAppHTTP(t, server.URL, "mac-mini", "chat", `{"targetUrl":"`+upstream.URL+`"}`)
+	webApp := postRegisterWebAppHTTP(t, server.URL, "mac-mini", "chat", `{"targetUrl":"`+upstream.URL+`","renew":true}`)
 
 	assertOffline := func() {
 		t.Helper()
