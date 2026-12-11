@@ -211,22 +211,44 @@ func TestRelayDesktopIdentityAuthorization(t *testing.T) {
 }
 
 func TestRelayDesktopIdentityExpiryAndConnectionReplacement(t *testing.T) {
+	for _, tc := range []struct {
+		name                     string
+		identityTTL, exposureTTL time.Duration
+	}{
+		{"legacy identity expiry", 2 * time.Second, 0},
+		{"identity expires first", 2 * time.Second, time.Hour},
+		{"same exposure on reconnect", time.Minute, 2 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testDesktopConnectionReplacement(t, tc.identityTTL, tc.exposureTTL)
+		})
+	}
+}
+
+func testDesktopConnectionReplacement(t *testing.T, identityTTL, exposureTTL time.Duration) {
+	t.Helper()
 	db := openProxyTestDB(t)
 	manager := NewManager()
 	relay := NewRelay(db, manager, nil, "example", "m.example.test", "example.test", 64<<20)
-	identityToken := configureProxyDesktopIdentityClaims(t, relay, "user-1", "profile tunnel", time.Now().Add(2*time.Second))
+	identityToken := configureProxyDesktopIdentityClaims(t, relay, "user-1", "profile tunnel", time.Now().Add(identityTTL))
 	registered, err := db.RegisterDesktopDevice(context.Background(), store.RegisterDesktopDeviceInput{DeviceID: "mac-lan", OwnerUserID: "user-1", PublicHost: "desk.m.example.test"})
 	if err != nil {
 		t.Fatalf("register desktop: %v", err)
 	}
 	server := httptest.NewServer(http.HandlerFunc(relay.HandleTunnel))
 	defer server.Close()
+	openedAt := time.Now()
+	deadline := openedAt.Add(exposureTTL)
 	open := func(id string) (*websocket.Conn, *yamux.Session) {
 		ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
 		if err != nil {
 			t.Fatalf("dial: %v", err)
 		}
-		if err := ws.WriteJSON(tunnel.NewStreamRequest(tunnel.NamespaceDesktop, tunnel.FrameRequest, tunnel.TypeTunnelOpen, id, &tunnel.StreamPayload{IdentityToken: identityToken, DeviceID: "mac-lan", Client: "test"})); err != nil {
+		payload := map[string]any{"identityToken": identityToken, "deviceId": "mac-lan", "client": "test"}
+		if exposureTTL != 0 {
+			payload["exposureExpiresAt"] = deadline
+		}
+		if err := ws.WriteJSON(map[string]any{"v": 1, "ns": "d", "frame": "request", "type": "tunnel.open", "id": id, "payload": payload}); err != nil {
 			t.Fatalf("write open: %v", err)
 		}
 		var response tunnel.StreamResponse
@@ -242,12 +264,16 @@ func TestRelayDesktopIdentityExpiryAndConnectionReplacement(t *testing.T) {
 	firstWS, first := open("first")
 	defer firstWS.Close()
 	waitForDesktopConnection(t, manager, registered.Device.DeviceKey)
+	if exposureTTL > 0 && exposureTTL < identityTTL {
+		// Replace the connection partway through the same exposure window.
+		time.Sleep(time.Until(deadline.Add(-time.Second)))
+	}
 	firstActive, _ := manager.ActiveFor(DesktopConnectionKey(registered.Device.DeviceKey))
 	secondWS, second := open("second")
 	defer secondWS.Close()
 	defer second.Close()
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
+	replaceBy := time.Now().Add(3 * time.Second)
+	for time.Now().Before(replaceBy) {
 		active, ok := manager.ActiveFor(DesktopConnectionKey(registered.Device.DeviceKey))
 		if ok && active.SessionID != firstActive.SessionID && first.IsClosed() {
 			break
@@ -259,8 +285,87 @@ func TestRelayDesktopIdentityExpiryAndConnectionReplacement(t *testing.T) {
 	}
 	select {
 	case <-second.CloseChan():
-	case <-time.After(4 * time.Second):
-		t.Fatal("desktop connection was not closed at identity expiry")
+		if exposureTTL > 0 && exposureTTL < identityTTL && time.Now().Before(deadline) {
+			t.Fatal("replacement closed before the exposure expired")
+		}
+	case <-time.After(time.Until(openedAt.Add(2500 * time.Millisecond))):
+		t.Fatal("desktop connection was not closed by the original deadline")
+	}
+}
+
+func TestDesktopSessionDeadline(t *testing.T) {
+	now := time.Now().UTC()
+	later := now.Add(3 * time.Hour)
+	for _, tc := range []struct {
+		name     string
+		exposure json.RawMessage
+		expected time.Time
+	}{
+		{"omitted uses identity expiry", nil, later},
+		{"far future is capped", json.RawMessage(`"` + later.Format(time.RFC3339Nano) + `"`), now.Add(time.Hour)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := desktopTunnelOpenPayload{ExposureExpiresAt: tc.exposure}
+			got, err := p.sessionDeadline(now, later)
+			if err != nil || !got.Equal(tc.expected) {
+				t.Fatalf("deadline = %v, %v; want %v", got, err, tc.expected)
+			}
+		})
+	}
+}
+
+func TestRelayRejectsInvalidDesktopExposureBeforeCreatingSession(t *testing.T) {
+	db := openProxyTestDB(t)
+	manager := NewManager()
+	relay := NewRelay(db, manager, nil, "example", "m.example.test", "example.test", 64<<20)
+	token := configureProxyDesktopIdentityClaims(t, relay, "user-1", "profile tunnel", time.Now().Add(time.Hour))
+	_, err := db.RegisterDesktopDevice(t.Context(), store.RegisterDesktopDeviceInput{DeviceID: "mac-lan", OwnerUserID: "user-1", PublicHost: "desk.m.example.test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(relay.HandleTunnel))
+	defer server.Close()
+	for _, tc := range []struct {
+		name  string
+		value any
+		want  string
+	}{
+		{"invalid format", "tomorrow", "invalid exposureExpiresAt"},
+		{"null", nil, "invalid exposureExpiresAt"},
+		{"wrong type", 123, "invalid exposureExpiresAt"},
+		{"expired", time.Now().Add(-time.Minute), "exposureExpiresAt has expired"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ws.Close()
+			// Put the request ID after the payload to exercise error correlation.
+			frame := struct {
+				V       int            `json:"v"`
+				NS      string         `json:"ns"`
+				Frame   string         `json:"frame"`
+				Type    string         `json:"type"`
+				Payload map[string]any `json:"payload"`
+				ID      string         `json:"id"`
+			}{
+				1, "d", "request", "tunnel.open", map[string]any{"identityToken": token, "deviceId": "mac-lan", "exposureExpiresAt": tc.value}, "exposure_test",
+			}
+			if err := ws.WriteJSON(frame); err != nil {
+				t.Fatal(err)
+			}
+			var resp tunnel.StreamResponse
+			if err := ws.ReadJSON(&resp); err != nil {
+				t.Fatal(err)
+			}
+			if resp.Code != 400 || resp.ID != frame.ID || resp.Msg != tc.want {
+				t.Fatalf("unexpected response: %+v", resp)
+			}
+		})
+	}
+	if sessions, err := db.ListDesktopSessions(t.Context(), 10); err != nil || len(sessions) != 0 {
+		t.Fatalf("unexpected sessions: %v, %v", sessions, err)
 	}
 }
 
@@ -276,6 +381,10 @@ func TestRelayDesktopClosesAtExposureDeadline(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(relay.HandleTunnel))
 	defer server.Close()
 	deadline := time.Now().Add(500 * time.Millisecond)
+	exposure, err := deadline.MarshalJSON()
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, want := range []int{0, http.StatusBadRequest} {
 		ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
 		if err != nil {
@@ -284,7 +393,7 @@ func TestRelayDesktopClosesAtExposureDeadline(t *testing.T) {
 		defer ws.Close()
 		if err := ws.WriteJSON(desktopTunnelOpenFrame{
 			V: tunnel.ProtocolVersion, NS: tunnel.NamespaceDesktop, Frame: tunnel.FrameRequest, Type: tunnel.TypeTunnelOpen, ID: "window",
-			Payload: desktopTunnelOpenPayload{IdentityToken: token, DeviceID: "mac-lan", ExposureExpiresAt: &deadline},
+			Payload: desktopTunnelOpenPayload{IdentityToken: token, DeviceID: "mac-lan", ExposureExpiresAt: exposure},
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -386,6 +495,18 @@ func TestRelayTunnelFirstFrameMalformedOrWrongFrameReturnsStandardError(t *testi
 				}
 			},
 			want: http.StatusBadRequest,
+			msg:  "invalid tunnel.open frame",
+		},
+		{
+			name: "request id after malformed credential",
+			send: func(t *testing.T, ws *websocket.Conn) {
+				t.Helper()
+				if err := ws.WriteMessage(websocket.TextMessage, []byte(`{"payload":{"platformCredential":{"expiresAt":"invalid"}},"id":"tun_bad"}`)); err != nil {
+					t.Fatal(err)
+				}
+			},
+			want: http.StatusBadRequest,
+			id:   "tun_bad",
 			msg:  "invalid tunnel.open frame",
 		},
 		{

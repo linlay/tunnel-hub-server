@@ -62,12 +62,34 @@ type desktopTunnelOpenFrame struct {
 }
 
 type desktopTunnelOpenPayload struct {
+	ExposureExpiresAt  json.RawMessage            `json:"exposureExpiresAt,omitempty"`
 	PlatformCredential *tunnel.PlatformCredential `json:"platformCredential,omitempty"`
 	IdentityToken      string                     `json:"identityToken"`
 	DeviceID           string                     `json:"deviceId"`
 	Client             string                     `json:"client"`
 	Capabilities       []string                   `json:"capabilities"`
-	ExposureExpiresAt  *time.Time                 `json:"exposureExpiresAt,omitempty"`
+}
+
+// A missing exposure deadline is the legacy Desktop protocol.
+func (p desktopTunnelOpenPayload) sessionDeadline(now, identityExpiry time.Time) (time.Time, error) {
+	if p.ExposureExpiresAt == nil {
+		return identityExpiry, nil
+	}
+	var exposure time.Time
+	if err := json.Unmarshal(p.ExposureExpiresAt, &exposure); err != nil || exposure.IsZero() {
+		return time.Time{}, errors.New("invalid exposureExpiresAt")
+	}
+	if !exposure.After(now) {
+		return time.Time{}, errors.New("exposureExpiresAt has expired")
+	}
+	deadline := now.Add(time.Hour)
+	if exposure.Before(deadline) {
+		deadline = exposure
+	}
+	if identityExpiry.Before(deadline) {
+		deadline = identityExpiry
+	}
+	return deadline, nil
 }
 
 func NewRelay(db *store.DB, manager *Manager, logger *slog.Logger, brandID, desktopBaseDomain, webAppBaseDomain string, maxRequestBodyBytes int64) *Relay {
@@ -147,7 +169,7 @@ func (r *Relay) HandleTunnel(w http.ResponseWriter, req *http.Request) {
 			Key:         AgentConnectionKey(token.ID),
 			RemoteAddr:  clientRemoteAddr,
 			ConnectedAt: dbSession.ConnectedAt,
-		}, time.Time{}, func() {
+		}, time.Time{}, "", func() {
 			_ = r.DB.EndAgentSession(context.Background(), dbSession.ID)
 		})
 		return
@@ -174,7 +196,16 @@ func (r *Relay) HandleTunnel(w http.ResponseWriter, req *http.Request) {
 	decoder := json.NewDecoder(bytes.NewReader(rawOpen))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&open); err != nil || decoder.Decode(&struct{}{}) != io.EOF {
-		_ = ws.WriteJSON(tunnel.NewErrorResponse(tunnel.NamespaceDesktop, tunnel.TypeTunnelOpen, "", http.StatusBadRequest, "invalid tunnel.open frame"))
+		// A nested decoder can fail before it reaches an ID later in the object.
+		if open.ID == "" {
+			var header struct {
+				ID string `json:"id"`
+			}
+			if json.Unmarshal(rawOpen, &header) == nil {
+				open.ID = header.ID
+			}
+		}
+		_ = ws.WriteJSON(tunnel.NewErrorResponse(tunnel.NamespaceDesktop, tunnel.TypeTunnelOpen, open.ID, http.StatusBadRequest, "invalid tunnel.open frame"))
 		return
 	}
 	if open.V != tunnel.ProtocolVersion || open.NS != tunnel.NamespaceDesktop || open.Frame != tunnel.FrameRequest || open.Type != tunnel.TypeTunnelOpen {
@@ -201,16 +232,6 @@ func (r *Relay) HandleTunnel(w http.ResponseWriter, req *http.Request) {
 		_ = ws.WriteJSON(tunnel.NewErrorResponse(tunnel.NamespaceDesktop, tunnel.TypeTunnelOpen, open.ID, http.StatusForbidden, "tunnel scope required"))
 		return
 	}
-	expiresAt := principal.ExpiresAt
-	if deadline := open.Payload.ExposureExpiresAt; deadline != nil {
-		if !deadline.After(now) || deadline.After(now.Add(time.Hour+time.Minute)) {
-			_ = ws.WriteJSON(tunnel.NewErrorResponse(tunnel.NamespaceDesktop, tunnel.TypeTunnelOpen, open.ID, http.StatusBadRequest, "invalid Tunnel exposure deadline"))
-			return
-		}
-		if deadline.Before(expiresAt) {
-			expiresAt = *deadline
-		}
-	}
 	device, err := r.DB.GetDesktopDeviceByOwnerAndID(req.Context(), principal.UserID, open.Payload.DeviceID)
 	if err != nil {
 		if !errors.Is(err, store.ErrNotFound) {
@@ -221,6 +242,11 @@ func (r *Relay) HandleTunnel(w http.ResponseWriter, req *http.Request) {
 	}
 	if open.Payload.PlatformCredential != nil && open.Payload.PlatformCredential.Validate(time.Now()) != nil {
 		_ = ws.WriteJSON(tunnel.NewErrorResponse(tunnel.NamespaceDesktop, tunnel.TypeTunnelOpen, open.ID, http.StatusBadRequest, "invalid Platform credential"))
+		return
+	}
+	expiresAt, err := open.Payload.sessionDeadline(now, principal.ExpiresAt)
+	if err != nil {
+		_ = ws.WriteJSON(tunnel.NewErrorResponse(tunnel.NamespaceDesktop, tunnel.TypeTunnelOpen, open.ID, http.StatusBadRequest, err.Error()))
 		return
 	}
 	if err := ws.SetReadDeadline(time.Time{}); err != nil {
@@ -241,18 +267,22 @@ func (r *Relay) HandleTunnel(w http.ResponseWriter, req *http.Request) {
 		r.Logger.Error("write tunnel.open response", "error", err)
 		return
 	}
+	expiryReason := "identity expired"
+	if expiresAt.Before(principal.ExpiresAt) {
+		expiryReason = "exposure expired"
+	}
 	r.serveTunnelSession(ws, ActiveTunnel{
 		SessionID:   dbSession.ID,
 		Key:         DesktopConnectionKey(device.DeviceKey),
 		OwnerUserID: principal.UserID, DesktopID: device.DeviceID, PlatformCredential: open.Payload.PlatformCredential,
 		RemoteAddr:  clientRemoteAddr,
 		ConnectedAt: dbSession.ConnectedAt,
-	}, expiresAt, func() {
+	}, expiresAt, expiryReason, func() {
 		_ = r.DB.EndDesktopSession(context.Background(), dbSession.ID)
 	})
 }
 
-func (r *Relay) serveTunnelSession(ws *websocket.Conn, active ActiveTunnel, expiresAt time.Time, finish func()) {
+func (r *Relay) serveTunnelSession(ws *websocket.Conn, active ActiveTunnel, expiresAt time.Time, expiryReason string, finish func()) {
 	conn := tunnel.NewWebSocketNetConn(ws)
 	session, err := yamux.Server(conn)
 	if err != nil {
@@ -265,7 +295,7 @@ func (r *Relay) serveTunnelSession(ws *websocket.Conn, active ActiveTunnel, expi
 	var expiryTimer *time.Timer
 	if !expiresAt.IsZero() {
 		expiryTimer = time.AfterFunc(time.Until(expiresAt), func() {
-			_ = ws.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "identity expired"), time.Now().Add(time.Second))
+			_ = ws.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, expiryReason), time.Now().Add(time.Second))
 			_ = session.Close()
 		})
 		defer expiryTimer.Stop()

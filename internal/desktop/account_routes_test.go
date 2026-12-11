@@ -107,8 +107,10 @@ func TestAccountDesktopRejoinsOnlyAfterExplicitActivation(t *testing.T) {
 	if rec := performRegister(t, s, desktopRegisterBody("same-desktop", "", false), defaultDesktopJWT); rec.Code != 403 {
 		t.Fatal("activation by a different account restored the original device")
 	}
-	if rec := performRegister(t, s, activation, defaultDesktopJWT); rec.Code != 200 {
-		t.Fatal(rec.Code, rec.Body.String())
+	for range 10 {
+		if rec := performRegister(t, s, activation, defaultDesktopJWT); rec.Code != 200 {
+			t.Fatal(rec.Code, rec.Body.String())
+		}
 	}
 	if rec := performRegister(t, s, desktopRegisterBody("same-desktop", "", false), defaultDesktopJWT); rec.Code != 200 {
 		t.Fatal(rec.Code, rec.Body.String())
