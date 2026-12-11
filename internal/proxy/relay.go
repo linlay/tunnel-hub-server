@@ -371,15 +371,7 @@ func (r *Relay) HandlePublic(w http.ResponseWriter, req *http.Request) {
 			r.writeGatewayError(w, "webapp route lookup failed", err)
 			return
 		}
-		options := webAppRelayOptions{
-			Connection: DesktopConnectionKey(webApp.Device.DeviceKey),
-			DeviceID:   webApp.Device.DeviceKey,
-		}
-		if isWebSocketRequest(req) {
-			r.handleWebAppPublicWebSocket(w, req, webApp.Route, options)
-			return
-		}
-		r.handleWebAppPublicHTTP(w, req, webApp.Route, options)
+		r.handlePublishedWebApp(w, req, webApp)
 		return
 	}
 	route, err := r.DB.GetActiveRouteByHost(req.Context(), req.Host)
@@ -396,6 +388,28 @@ func (r *Relay) HandlePublic(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	r.handlePublicHTTP(w, req, route)
+}
+
+func (r *Relay) handlePublishedWebApp(w http.ResponseWriter, req *http.Request, webApp store.DesktopWebAppRoute) {
+	deadline := *webApp.WebApp.ExpiresAt
+	ctx, cancel := context.WithDeadline(req.Context(), deadline)
+	defer cancel()
+	if ctx.Err() != nil {
+		http.NotFound(w, req)
+		return
+	}
+	req = req.WithContext(ctx)
+	options := webAppRelayOptions{Connection: DesktopConnectionKey(webApp.Device.DeviceKey), DeviceID: webApp.Device.DeviceKey}
+	if isWebSocketRequest(req) {
+		r.handleWebAppPublicWebSocket(w, req, webApp.Route, options)
+		return
+	}
+	controller := http.NewResponseController(w)
+	_ = controller.SetReadDeadline(deadline)
+	_ = controller.SetWriteDeadline(deadline)
+	defer controller.SetReadDeadline(time.Time{})
+	defer controller.SetWriteDeadline(time.Time{})
+	r.handleWebAppPublicHTTP(w, req, webApp.Route, options)
 }
 
 func (r *Relay) handleMobileWebAppPublic(w http.ResponseWriter, req *http.Request) {
@@ -795,6 +809,8 @@ func (r *Relay) handleWebAppPublicWebSocket(w http.ResponseWriter, req *http.Req
 		return
 	}
 	defer clientWS.Close()
+	stopClose := context.AfterFunc(req.Context(), func() { _ = clientWS.Close() })
+	defer stopClose()
 
 	errs := make(chan error, 2)
 	go func() { errs <- copyWebSocketToFramesCounted(clientWS, stream, &bytesIn) }()

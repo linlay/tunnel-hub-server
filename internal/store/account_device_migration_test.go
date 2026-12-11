@@ -22,6 +22,7 @@ func TestSQLiteV3CopyMigrationPreservesDevicesSharesAndResources(t *testing.T) {
 	if legacy == sqliteSchema {
 		t.Fatal("legacy Desktop schema was not constructed")
 	}
+	legacy = strings.Replace(legacy, "\texpires_at TIMESTAMP,\n\tFOREIGN KEY (device_id) REFERENCES desktop_devices(device_id)", "\tFOREIGN KEY (device_id) REFERENCES desktop_devices(device_id)", 1)
 	for _, statement := range strings.Split(legacy, ";") {
 		if strings.TrimSpace(statement) != "" {
 			if _, err := old.sql.ExecContext(ctx, statement); err != nil {
@@ -79,7 +80,7 @@ func TestSQLiteV3CopyMigrationPreservesDevicesSharesAndResources(t *testing.T) {
 		t.Fatal("attachment changed", err)
 	}
 	var version int
-	if err := copyDB.sql.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 4 {
+	if err := copyDB.sql.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != sqliteSchemaVersion {
 		t.Fatal("copy migration version", version, err)
 	}
 	if err := old.sql.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 3 {

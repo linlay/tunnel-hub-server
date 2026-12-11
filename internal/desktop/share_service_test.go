@@ -25,7 +25,7 @@ func servicePublication(t *testing.T, s *Server, deviceID, name string) store.Re
 	if response := performRegister(t, s, desktopRegisterBody(deviceID, "", false), defaultDesktopJWT); response.Code != 200 {
 		t.Fatal(response.Code, response.Body.String())
 	}
-	publication, err := s.DB.RegisterDesktopWebApp(t.Context(), store.RegisterDesktopWebAppInput{OwnerUserID: "42", DeviceID: deviceID, Name: name, PublicHost: "abcdefghijk23-wa.example.test", TargetURL: "http://127.0.0.1:4001", Active: true})
+	publication, err := s.DB.RegisterDesktopWebApp(t.Context(), store.RegisterDesktopWebAppInput{OwnerUserID: "42", DeviceID: deviceID, Name: name, PublicHost: "abcdefghijk23-wa.example.test", TargetURL: "http://127.0.0.1:4001", Active: true, Renew: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,7 +183,7 @@ func TestShareServiceRejectsForeignUnpublishedAndInjectedTargets(t *testing.T) {
 	if _, err := db.RegisterDesktopDevice(t.Context(), store.RegisterDesktopDeviceInput{OwnerUserID: "foreign", DeviceID: "other-device", PublicHost: "other.m.example.test"}); err != nil {
 		t.Fatal(err)
 	}
-	foreign, err := db.RegisterDesktopWebApp(t.Context(), store.RegisterDesktopWebAppInput{OwnerUserID: "foreign", DeviceID: "other-device", Name: "notes", PublicHost: "bbbbbbbbbbb23-wa.example.test", TargetURL: "http://127.0.0.1:4444", Active: true})
+	foreign, err := db.RegisterDesktopWebApp(t.Context(), store.RegisterDesktopWebAppInput{OwnerUserID: "foreign", DeviceID: "other-device", Name: "notes", PublicHost: "bbbbbbbbbbb23-wa.example.test", TargetURL: "http://127.0.0.1:4444", Active: true, Renew: true})
 	if err != nil {
 		t.Fatal(err)
 	}

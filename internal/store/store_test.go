@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"example.invalid/tunnel-hub-server/internal/testutil/mysqltest"
 )
@@ -62,7 +63,7 @@ func TestDesktopWebAppRouteUsesDeviceJoinWithoutToken(t *testing.T) {
 	if err != nil {
 		t.Fatalf("register device: %v", err)
 	}
-	created, err := db.RegisterDesktopWebApp(context.Background(), RegisterDesktopWebAppInput{OwnerUserID: "user-1", DeviceID: "mac-lan", Name: "notes", PublicHost: "abcdefghijk23-wa.example.test", TargetURL: "http://127.0.0.1:5173", Active: true})
+	created, err := db.RegisterDesktopWebApp(context.Background(), RegisterDesktopWebAppInput{OwnerUserID: "user-1", DeviceID: "mac-lan", Name: "notes", PublicHost: "abcdefghijk23-wa.example.test", TargetURL: "http://127.0.0.1:5173", Active: true, Renew: true})
 	if err != nil {
 		t.Fatalf("register webapp: %v", err)
 	}
@@ -86,6 +87,36 @@ func TestDesktopWebAppRouteUsesDeviceJoinWithoutToken(t *testing.T) {
 	}
 	if _, err := db.GetActiveOwnedDesktopWebAppRoute(t.Context(), "another-user", "mac-lan", "notes"); err != ErrNotFound {
 		t.Fatal("foreign publication was visible", err)
+	}
+	input := RegisterDesktopWebAppInput{OwnerUserID: "user-1", DeviceID: "mac-lan", Name: "notes", PublicHost: created.WebApp.PublicHost, TargetURL: "http://127.0.0.1:5200", Active: true}
+	synced, err := db.RegisterDesktopWebApp(t.Context(), input)
+	if err != nil || !synced.WebApp.ExpiresAt.Equal(*created.WebApp.ExpiresAt) || synced.Route.TargetURL != input.TargetURL {
+		t.Fatalf("sync changed the expiry or lost the new target: %+v, %v", synced, err)
+	}
+	if _, err := db.sql.ExecContext(t.Context(), `UPDATE desktop_webapps SET expires_at = ? WHERE id = ?`, databaseTime(time.Now().Add(-time.Minute)), created.WebApp.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.GetActiveDesktopWebAppRouteByHost(t.Context(), created.WebApp.PublicHost); err != ErrNotFound {
+		t.Fatal("expired host remained available", err)
+	}
+	if _, err := db.GetActiveDesktopWebAppRouteByID(t.Context(), created.WebApp.ID); err != ErrNotFound {
+		t.Fatal("expired share binding remained available", err)
+	}
+	if _, err := db.RegisterDesktopWebApp(t.Context(), input); err != ErrDesktopWebAppUnavailable {
+		t.Fatal("background sync restored an expired publication", err)
+	}
+	input.Renew = true
+	renewed, err := db.RegisterDesktopWebApp(t.Context(), input)
+	if err != nil || renewed.WebApp.ID != created.WebApp.ID || renewed.WebApp.PublicHost != created.WebApp.PublicHost ||
+		!renewed.WebApp.ExpiresAt.After(time.Now().Add(59*time.Minute)) {
+		t.Fatalf("explicit renewal did not restore the same host for another hour: %+v, %v", renewed, err)
+	}
+	if _, err := db.sql.ExecContext(t.Context(), `UPDATE routes SET active = 0 WHERE id = ?`, created.Route.ID); err != nil {
+		t.Fatal(err)
+	}
+	input.Renew = false
+	if _, err := db.RegisterDesktopWebApp(t.Context(), input); err != ErrDesktopWebAppUnavailable {
+		t.Fatal("background sync restored a disabled route", err)
 	}
 	if _, err := db.sql.ExecContext(t.Context(), `DELETE FROM desktop_webapps WHERE id=?`, created.WebApp.ID); err != nil {
 		t.Fatal(err)

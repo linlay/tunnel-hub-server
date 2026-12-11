@@ -22,7 +22,7 @@ var sqliteSchema string
 //go:embed schema_shares_sqlite.sql
 var sqliteShareSchema string
 
-const sqliteSchemaVersion = 4
+const sqliteSchemaVersion = 5
 
 func OpenSQLite(ctx context.Context, path string) (*DB, error) {
 	path = strings.TrimSpace(path)
@@ -94,9 +94,6 @@ func (db *DB) migrateSQLite(ctx context.Context, resourceDir string) error {
 				return fmt.Errorf("initialize SQLite schema: %w", err)
 			}
 		}
-		if _, err := tx.ExecContext(ctx, `PRAGMA user_version = 4`); err != nil {
-			return fmt.Errorf("write SQLite schema version: %w", err)
-		}
 	case 1:
 		if _, err := tx.ExecContext(ctx, `CREATE TABLE conversation_share_resources (
 			share_id TEXT NOT NULL, resource_id TEXT NOT NULL, name TEXT NOT NULL,
@@ -144,12 +141,22 @@ func (db *DB) migrateSQLite(ctx context.Context, resourceDir string) error {
 		if err := verifySQLiteSchema(ctx, tx); err != nil {
 			return err
 		}
-	case sqliteSchemaVersion:
+	case 4, sqliteSchemaVersion:
 		if err := verifySQLiteSchema(ctx, tx); err != nil {
 			return err
 		}
 	default:
 		return fmt.Errorf("SQLite schema version %d is not supported", version)
+	}
+	if version != 0 && version < sqliteSchemaVersion {
+		if _, err := tx.ExecContext(ctx, `ALTER TABLE desktop_webapps ADD COLUMN expires_at TIMESTAMP`); err != nil {
+			return fmt.Errorf("add SQLite WebApp expiry: %w", err)
+		}
+	}
+	if version != sqliteSchemaVersion {
+		if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", sqliteSchemaVersion)); err != nil {
+			return fmt.Errorf("write SQLite schema version: %w", err)
+		}
 	}
 	for _, statement := range strings.Split(sqliteShareSchema, ";") {
 		if strings.TrimSpace(statement) != "" {
@@ -167,9 +174,6 @@ func (db *DB) migrateSQLite(ctx context.Context, resourceDir string) error {
 func migrateSQLiteDesktopRevocation(ctx context.Context, tx *sql.Tx) error {
 	if _, err := tx.ExecContext(ctx, `ALTER TABLE desktop_devices ADD COLUMN revoked_at TIMESTAMP`); err != nil {
 		return fmt.Errorf("add SQLite Desktop revocation: %w", err)
-	}
-	if _, err := tx.ExecContext(ctx, `PRAGMA user_version = 4`); err != nil {
-		return fmt.Errorf("write SQLite schema version: %w", err)
 	}
 	return nil
 }

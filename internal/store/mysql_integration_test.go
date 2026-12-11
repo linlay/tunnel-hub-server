@@ -89,7 +89,7 @@ func TestMySQLConcurrentDesktopRegistrations(t *testing.T) {
 		t.Fatalf("created = %d", created)
 	}
 	runConcurrent(t, workers, func(i int) error {
-		_, err := db.RegisterDesktopWebApp(ctx, RegisterDesktopWebAppInput{OwnerUserID: "owner", DeviceID: "device", Name: "notes", PublicHost: fmt.Sprintf("app%d-wa.example.test", i), TargetURL: "http://localhost:3000", Active: true})
+		_, err := db.RegisterDesktopWebApp(ctx, RegisterDesktopWebAppInput{OwnerUserID: "owner", DeviceID: "device", Name: "notes", PublicHost: fmt.Sprintf("app%d-wa.example.test", i), TargetURL: "http://localhost:3000", Active: true, Renew: true})
 		return err
 	})
 	apps, err := db.ListDesktopWebApps(ctx)
@@ -117,7 +117,7 @@ func TestMySQLWebAppFailureRollsBackRoute(t *testing.T) {
 	if _, err := db.sql.Exec(`ALTER TABLE desktop_webapps ADD CONSTRAINT test_reject_notes CHECK (name <> 'notes')`); err != nil {
 		t.Fatal(err)
 	}
-	_, err = db.RegisterDesktopWebApp(ctx, RegisterDesktopWebAppInput{OwnerUserID: "owner", DeviceID: "device", Name: "notes", PublicHost: "notes-wa.example.test", TargetURL: "http://localhost", Active: true})
+	_, err = db.RegisterDesktopWebApp(ctx, RegisterDesktopWebAppInput{OwnerUserID: "owner", DeviceID: "device", Name: "notes", PublicHost: "notes-wa.example.test", TargetURL: "http://localhost", Active: true, Renew: true})
 	if err == nil {
 		t.Fatal("expected WebApp insert failure")
 	}

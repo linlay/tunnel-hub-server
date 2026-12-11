@@ -63,6 +63,7 @@ CREATE TABLE IF NOT EXISTS desktop_webapps (
 	active BOOLEAN NOT NULL DEFAULT 1,
 	created_at DATETIME(6) NOT NULL,
 	updated_at DATETIME(6) NOT NULL,
+	expires_at DATETIME(6),
 	FOREIGN KEY (device_id) REFERENCES desktop_devices(device_id),
 	FOREIGN KEY (route_id) REFERENCES routes(id),
 	UNIQUE(device_id, name)

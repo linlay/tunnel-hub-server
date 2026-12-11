@@ -289,6 +289,10 @@ func (s *Server) handleRegisterWebApp(w http.ResponseWriter, r *http.Request, de
 		return
 	}
 	result, err := s.registerDesktopWebApp(r, principal, deviceID, name, payload)
+	if errors.Is(err, store.ErrDesktopWebAppUnavailable) {
+		writeError(w, http.StatusConflict, err.Error())
+		return
+	}
 	if errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "desktop device not found")
 		return
@@ -346,6 +350,7 @@ func (s *Server) registerDesktopWebApp(r *http.Request, principal auth.SSOJWTPri
 			PublicHost:  publicHost,
 			TargetURL:   payload.TargetURL,
 			Active:      payload.active(),
+			Renew:       payload.Renew,
 		})
 		if !errors.Is(err, store.ErrDesktopDeviceHostConflict) {
 			return result, err
@@ -429,6 +434,7 @@ func (s *Server) webAppResponse(result store.RegisterDesktopWebAppResult) webApp
 		TargetURL:  result.WebApp.TargetURL,
 		RouteID:    result.WebApp.RouteID,
 		Active:     result.WebApp.Active,
+		ExpiresAt:  result.WebApp.ExpiresAt,
 	}
 }
 
@@ -498,6 +504,7 @@ type registerResponse struct {
 type webAppPayload struct {
 	TargetURL string `json:"targetUrl"`
 	Active    *bool  `json:"active"`
+	Renew     bool   `json:"renew,omitempty"`
 }
 
 func (p webAppPayload) Validate() error {
@@ -515,14 +522,15 @@ func (p webAppPayload) active() bool {
 }
 
 type webAppResponse struct {
-	WebAppID   string `json:"webAppId"`
-	DeviceID   string `json:"deviceId"`
-	Name       string `json:"name"`
-	PublicHost string `json:"publicHost"`
-	PublicURL  string `json:"publicUrl"`
-	TargetURL  string `json:"targetUrl"`
-	RouteID    string `json:"routeId"`
-	Active     bool   `json:"active"`
+	WebAppID   string     `json:"webAppId"`
+	DeviceID   string     `json:"deviceId"`
+	Name       string     `json:"name"`
+	PublicHost string     `json:"publicHost"`
+	PublicURL  string     `json:"publicUrl"`
+	TargetURL  string     `json:"targetUrl"`
+	RouteID    string     `json:"routeId"`
+	Active     bool       `json:"active"`
+	ExpiresAt  *time.Time `json:"expiresAt,omitempty"`
 }
 
 func validateWebAppName(name string) error {

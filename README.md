@@ -391,10 +391,12 @@ HTML 的普通 preview 请求重定向到独立附件页；`?embed=1&assetSet=<�
 curl -X PUT https://hub.example.test/api/desktop/devices/mac-mini/webapps/notes \
   -H "Authorization: Bearer $OFFICIAL_SSO_JWT" \
   -H "Content-Type: application/json" \
-  -d '{"targetUrl":"http://127.0.0.1:5173","active":true}'
+  -d '{"targetUrl":"http://127.0.0.1:5173","active":true,"renew":true}'
 ```
 
-同一路径的已鉴权 `GET` 只读查询当前所有者已有的 active 发布，不注册或更新路由；响应新增 `webAppId`，供分享绑定使用。未知、其他用户、已撤销设备或停止发布的绑定统一不可取得，且不返回分享公开响应中的 owner 或 upstream。
+主动发布使用 `renew: true`。Hub 从发布成功起开放一小时，返回原公网地址和 `expiresAt`。省略 `renew` 时，已启用且未到期的发布只同步目标地址。取消发布使用 `active: false`。同一路径的已鉴权 `GET` 查询当前所有者仍有效的发布，`webAppId` 供分享绑定使用。
+
+到期后公网入口返回 404，已接入的转发流按接入时的截止时间关闭。升级顺序为 Hub、Desktop。旧发布保留原地址，使用新版 Desktop 重新发布后恢复访问。
 
 上传附件到 Desktop chat：
 

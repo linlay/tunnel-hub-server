@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -96,6 +97,94 @@ func TestRelayAgentWebSocketIntegration(t *testing.T) {
 	}
 	if string(payload) != "echo:ping" {
 		t.Fatalf("payload = %q", payload)
+	}
+}
+
+func TestWebAppExpiryClosesItsStreamsAndLeavesDesktopOnline(t *testing.T) {
+	manager := NewManager()
+	hub, desktop := newManagerTestSession(t)
+	manager.SetActive(&ActiveTunnel{SessionID: "desktop", Key: DesktopConnectionKey("desktop"), Yamux: hub})
+	go func() {
+		for {
+			stream, err := desktop.AcceptStream()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer stream.Close()
+				var request tunnel.StreamRequest
+				if err := tunnel.ReadJSON(stream, &request); err != nil {
+					return
+				}
+				data := tunnel.StreamResponseData{StatusCode: http.StatusOK, BodyLength: tunnel.Int64Ptr(0)}
+				websocket := request.Type == tunnel.TypeWebSocketConnect
+				if websocket {
+					data.StatusCode = http.StatusSwitchingProtocols
+				} else if request.Payload.Route.ID == "notes" {
+					data.BodyLength = tunnel.Int64Ptr(8192)
+					data.Headers = http.Header{"Content-Length": {"8192"}}
+				}
+				if err := tunnel.WriteJSON(stream, tunnel.NewSuccessResponse(tunnel.NamespaceWebApp, request.Type, request.ID, &data)); err != nil {
+					return
+				}
+				if request.Payload.Route.ID == "notes" {
+					if !websocket {
+						_, _ = stream.Write(make([]byte, 4096))
+					}
+					_, _ = io.Copy(io.Discard, stream)
+				}
+			}()
+		}
+	}()
+
+	relay := NewRelay(nil, manager, nil, "example", "m.example.test", "example.test", 1<<20)
+	cutoff := time.Now().Add(time.Second)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		deadline := cutoff
+		if req.URL.Path == "/other" {
+			deadline = cutoff.Add(time.Hour)
+		}
+		relay.handlePublishedWebApp(w, req, store.DesktopWebAppRoute{
+			Device: store.DesktopDevice{DeviceKey: "desktop"},
+			WebApp: store.DesktopWebApp{ExpiresAt: &deadline},
+			Route:  store.Route{ID: strings.TrimPrefix(req.URL.Path, "/"), TargetURL: "http://127.0.0.1:5173"},
+		})
+	}))
+	defer server.Close()
+
+	ws, _, err := websocket.DefaultDialer.DialContext(t.Context(), "ws"+strings.TrimPrefix(server.URL, "http")+"/notes", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+	client := &http.Client{Timeout: 4 * time.Second}
+	get := func(path string) *http.Response {
+		t.Helper()
+		resp, err := client.Get(server.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = resp.Body.Close() })
+		return resp
+	}
+	httpStream := get("/notes")
+	if err := ws.SetReadDeadline(time.Now().Add(4 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ws.ReadMessage(); err == nil {
+		t.Fatal("expired WebSocket stayed open")
+	} else if timeout, ok := err.(net.Error); ok && timeout.Timeout() {
+		t.Fatalf("client timed out waiting for the expired WebSocket to close: %v", err)
+	}
+	body, err := io.ReadAll(httpStream.Body)
+	if httpStream.StatusCode != http.StatusOK || len(body) != 4096 || err == nil {
+		t.Fatalf("expired HTTP stream status=%d bytes=%d error=%v", httpStream.StatusCode, len(body), err)
+	}
+	if resp := get("/notes"); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expired WebApp status=%d", resp.StatusCode)
+	}
+	if resp := get("/other"); resp.StatusCode != http.StatusOK || hub.IsClosed() {
+		t.Fatalf("WebApp expiry affected another route or its tunnel: status=%d", resp.StatusCode)
 	}
 }
 
