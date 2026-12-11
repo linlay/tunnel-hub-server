@@ -72,12 +72,13 @@ func run() error {
 	cancel()
 	manager := proxy.NewManager()
 	ssoJWT, err := auth.NewSSOJWTVerifier(auth.SSOJWTConfig{
-		Issuer:           cfg.SSOJWTIssuer,
-		Audience:         cfg.SSOJWTAudience,
-		UserIDClaim:      cfg.SSOJWTUserIDClaim,
-		AllowAnyAudience: cfg.SSOJWTAllowAnyAudience,
-		PublicKeyFile:    cfg.SSOJWTPublicKeyFile,
-		PublicKeyPEM:     cfg.SSOJWTPublicKeyPEM,
+		Issuer:             cfg.SSOJWTIssuer,
+		Audience:           cfg.SSOJWTAudience,
+		UserIDClaim:        cfg.SSOJWTUserIDClaim,
+		SubjectAliasesFile: cfg.SSOJWTSubjectAliasesFile,
+		AllowAnyAudience:   cfg.SSOJWTAllowAnyAudience,
+		PublicKeyFile:      cfg.SSOJWTPublicKeyFile,
+		PublicKeyPEM:       cfg.SSOJWTPublicKeyPEM,
 	})
 	if err != nil {
 		return fmt.Errorf("configure SSO JWT verifier: %w", err)

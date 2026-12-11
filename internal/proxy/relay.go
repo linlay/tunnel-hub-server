@@ -222,7 +222,8 @@ func (r *Relay) HandleTunnel(w http.ResponseWriter, req *http.Request) {
 		_ = ws.WriteJSON(tunnel.NewErrorResponse(tunnel.NamespaceDesktop, tunnel.TypeTunnelOpen, open.ID, http.StatusServiceUnavailable, "desktop identity verifier is unavailable"))
 		return
 	}
-	principal, err := r.desktopIdentityVerifier.Verify(open.Payload.IdentityToken, time.Now())
+	now := time.Now()
+	principal, err := r.desktopIdentityVerifier.Verify(open.Payload.IdentityToken, now)
 	if err != nil {
 		_ = ws.WriteJSON(tunnel.NewErrorResponse(tunnel.NamespaceDesktop, tunnel.TypeTunnelOpen, open.ID, http.StatusUnauthorized, "invalid identity token"))
 		return
@@ -243,7 +244,7 @@ func (r *Relay) HandleTunnel(w http.ResponseWriter, req *http.Request) {
 		_ = ws.WriteJSON(tunnel.NewErrorResponse(tunnel.NamespaceDesktop, tunnel.TypeTunnelOpen, open.ID, http.StatusBadRequest, "invalid Platform credential"))
 		return
 	}
-	expiresAt, err := open.Payload.sessionDeadline(time.Now(), principal.ExpiresAt)
+	expiresAt, err := open.Payload.sessionDeadline(now, principal.ExpiresAt)
 	if err != nil {
 		_ = ws.WriteJSON(tunnel.NewErrorResponse(tunnel.NamespaceDesktop, tunnel.TypeTunnelOpen, open.ID, http.StatusBadRequest, err.Error()))
 		return

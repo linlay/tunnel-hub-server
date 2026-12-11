@@ -4,7 +4,6 @@ import (
 	"errors"
 	"sync"
 	"testing"
-	"time"
 )
 
 func TestDesktopReactivationPreservesRegistration(t *testing.T) {
@@ -24,14 +23,10 @@ func TestDesktopReactivationPreservesRegistration(t *testing.T) {
 	if err != nil || len(devices) != 1 || devices[0].RevokedAt == nil {
 		t.Fatal("missing revocation", err)
 	}
-	revokedAt := *devices[0].RevokedAt
-	for _, started := range []time.Time{{}, revokedAt.Add(-time.Hour), revokedAt} {
-		input.SessionStartedAt = started
-		if _, err := db.RegisterDesktopDevice(t.Context(), input); !errors.Is(err, ErrDesktopDeviceRevoked) {
-			t.Fatal("old login restored device", err)
-		}
+	if _, err := db.RegisterDesktopDevice(t.Context(), input); !errors.Is(err, ErrDesktopDeviceRevoked) {
+		t.Fatal("background registration restored device", err)
 	}
-	input.SessionStartedAt = revokedAt.Add(time.Millisecond)
+	input.Reactivate = true
 	input.PublicHost = "replacement.m.example.test"
 	for range 10 {
 		result, err := db.RegisterDesktopDevice(t.Context(), input)
@@ -48,9 +43,9 @@ func TestDesktopReactivationPreservesRegistration(t *testing.T) {
 	}
 }
 
-func TestConcurrentRevocationCannotBeUndoneByOldLogin(t *testing.T) {
+func TestConcurrentRevocationCannotBeUndoneByBackgroundRegistration(t *testing.T) {
 	db := openTestDB(t)
-	input := RegisterDesktopDeviceInput{OwnerUserID: "owner", DeviceID: "computer", PublicHost: "computer.m.example.test", SessionStartedAt: time.Now().Add(-time.Hour)}
+	input := RegisterDesktopDeviceInput{OwnerUserID: "owner", DeviceID: "computer", PublicHost: "computer.m.example.test"}
 	if _, err := db.RegisterDesktopDevice(t.Context(), input); err != nil {
 		t.Fatal(err)
 	}
@@ -78,6 +73,6 @@ func TestConcurrentRevocationCannotBeUndoneByOldLogin(t *testing.T) {
 		}
 	}
 	if _, err := db.GetDesktopDeviceByOwnerAndID(t.Context(), "owner", "computer"); !errors.Is(err, ErrNotFound) {
-		t.Fatal("old login bypassed concurrent revocation", err)
+		t.Fatal("background registration bypassed concurrent revocation", err)
 	}
 }

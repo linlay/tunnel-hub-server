@@ -74,6 +74,7 @@ type RelayConfig struct {
 	SSOJWTPublicKeyPEM           string
 	SSOJWTAudience               string
 	SSOJWTUserIDClaim            string
+	SSOJWTSubjectAliasesFile     string
 	SSOJWTAllowAnyAudience       bool
 	SSOJWTAllowAnyAdminRole      bool
 	SSOJWTAllowMissingScope      bool
@@ -166,6 +167,7 @@ func LoadRelayConfigStrict() (RelayConfig, error) {
 		SSOJWTPublicKeyPEM:           publicKeyPEM,
 		SSOJWTAudience:               audience,
 		SSOJWTUserIDClaim:            userIDClaim,
+		SSOJWTSubjectAliasesFile:     strings.TrimSpace(os.Getenv("SSO_JWT_SUBJECT_ALIASES_FILE")),
 		SSOJWTAllowAnyAudience:       envBool("SSO_JWT_ALLOW_ANY_AUDIENCE", false),
 		SSOJWTAllowAnyAdminRole:      envBool("SSO_JWT_ALLOW_ANY_ADMIN_ROLE", false),
 		SSOJWTAllowMissingScope:      envBool("SSO_JWT_ALLOW_MISSING_TUNNEL_SCOPE", false),

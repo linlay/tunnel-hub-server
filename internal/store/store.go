@@ -107,13 +107,13 @@ type TrafficStats struct {
 }
 
 type RegisterDesktopDeviceInput struct {
-	SessionStartedAt time.Time
-	DeviceID         string
-	DeviceName       string
-	OwnerUserID      string
-	OwnerEmail       string
-	OwnerName        string
-	PublicHost       string
+	Reactivate  bool
+	DeviceID    string
+	DeviceName  string
+	OwnerUserID string
+	OwnerEmail  string
+	OwnerName   string
+	PublicHost  string
 }
 
 type RegisterDesktopDeviceResult struct {
@@ -444,7 +444,7 @@ func (db *DB) RegisterDesktopDevice(ctx context.Context, input RegisterDesktopDe
 		return RegisterDesktopDeviceResult{}, err
 	}
 	if device.RevokedAt != nil {
-		if !input.SessionStartedAt.After(*device.RevokedAt) {
+		if !input.Reactivate {
 			return RegisterDesktopDeviceResult{}, ErrDesktopDeviceRevoked
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE desktop_devices SET revoked_at = NULL WHERE device_id = ?`, device.DeviceKey); err != nil {

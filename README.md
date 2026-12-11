@@ -136,7 +136,7 @@ GitHub 和 GitLab CI 应分别设置各自仓库对应的 `GO_MODULE_PATH`。同
 | `SSO_JWT_ISSUER` | 必填 | 官网 SSO JWT issuer。 |
 | `SSO_JWT_PUBLIC_KEY_FILE` | 二选一 | 官网 SSO JWT PEM 公钥文件路径。 |
 | `SSO_JWT_PUBLIC_KEY_PEM` | 二选一 | 官网 SSO JWT PEM 公钥内容，支持转义 `\n`。 |
-| `SSO_JWT_AUDIENCE` | 必填 | JWT audience。 |
+| `SSO_JWT_AUDIENCE` | 必填 | 官网通用身份令牌的受众，与签发方配置一致。 |
 | `SSO_JWT_USER_ID_CLAIM` | 必填 | 用作稳定用户标识的 JWT claim 名。 |
 | `SSO_JWT_ALLOW_ANY_AUDIENCE` | `false` | 兼容开关；为 `true` 时跳过 audience 校验，但仍校验签名、issuer 和有效期。 |
 | `SSO_JWT_ALLOW_ANY_ADMIN_ROLE` | `false` | 高风险兼容开关；为 `true` 时任意有效 SSO 用户都获得 Tunnel Hub 管理权限。 |
@@ -500,7 +500,7 @@ Hub owns Desktop membership, names, revocation and live Tunnel presence. GET `/a
 
 POST `/api/desktop/route-credentials` accepts only `targetDesktopId` with the official SSO bearer proof. The configured `SSO_JWT_USER_ID_CLAIM` determines the owner; `account_id` never overrides it. The response returns that live Desktop's uploaded original Platform credential, local `platformDeviceId`, expiry and exact WebSocket endpoint with `subprotocol` transport. Offline returns 409; a missing/expired uploaded credential returns 503; other owners are denied. Responses use `Cache-Control: no-store`.
 
-手动开启时，Desktop 可以发送 `reactivate` 恢复设备注册。当前 Desktop 会在身份凭据到期后用有效凭据重连。兼容仍发送 `exposureExpiresAt` 的旧 Desktop，连接在该截止时间、身份到期和握手后一小时三者中的最早时刻结束。待支持的 Desktop 版本全部停止发送该字段后，删除旧握手分支。
+`tunnel.open.payload` 可以携带带时区的 RFC 3339 时间戳 `exposureExpiresAt`；重连沿用本次开放的原截止时间。Hub 在开放截止、身份到期和握手后一小时三者中的最早时刻关闭连接。省略该字段时沿用身份到期时间。时间格式错误或已到期时，Hub 在建立会话前返回协议错误 400。
 
 Desktop uploads optional `platformCredential: {token, platformDeviceId, expiresAt}` in `tunnel.open`. It refreshes the same live connection with POST `/api/desktop/devices/register` using `{deviceId, tunnelSessionId, platformCredential}` and its current official bearer proof. An update cannot register a computer, replace another session, change the local Identity device or overwrite a newer expiry. The existing Manager lock owns credentials; disconnect/replacement/revocation removes their accessibility. The Hub validates structural fields; Desktop/Platform validates the original Identity signature. No business credential is stored in the database or minted by the Hub.
 
@@ -508,8 +508,10 @@ Mobile Desktop WS, `/api/upload` and `/api/resource` require separate `X-Account
 
 Controlled mobile WebApp hosts reserve POST `/api/mobile-session` and POST `/api/mobile-session/logout`. Bootstrap validates both headers and returns an opaque, host-only, Secure, HttpOnly, SameSite=Strict Cookie plus `{expiresAt}`. Its server-side memory entry is tied to the live Desktop and bounded by both proof and business token expiries. Page, subresource and WebSocket requests use that Cookie; the gateway removes it before forwarding the original business token internally. Logout expires it and removes the entry; a foreign Origin is refused. Raw business tokens never enter WebApp URLs or page headers. Native Cookie sharing must be accepted on real iOS/Android devices. The old `tr_` issuer, validation endpoint and Identity `/me` dependency have been removed.
 
-SQLite v3 -> v4 and existing MySQL databases add only desktop_devices.revoked_at for this change. Revocation retains device/session/share history and public addresses, closes the Tunnel and discards in-memory credentials/Cookie sessions; registration using the old login session cannot restore the record; only a session created after revocation can restore the existing record. Missing official verifier/Manager state fails closed. Historical shares, snapshots and attachment files are unchanged.
+SQLite v3 -> v4 and existing MySQL databases add only desktop_devices.revoked_at for this change. Revocation retains device/session/share history and public addresses, closes the Tunnel and discards in-memory credentials/Cookie sessions; Background registration leaves the device revoked. An explicit activation from its owner restores the existing record. Missing official verifier/Manager state fails closed. Historical shares, snapshots and attachment files are unchanged.
 
 ### 账号设备生命周期
 
-Desktop 的设备 ID 属于本地安装，普通退出和重连不撤销注册或改变 ID；同账号登录复用原设备、自定义名称和公网地址。手机主动移除使用设备 DELETE 接口，撤销并关闭在线连接。只有官网签名的 `session_started_at_ms` 严格晚于 `revoked_at`，注册事务才恢复原记录；缺少有效登录时间或仅刷新旧会话令牌均不能恢复。官网提供原始会话创建时间，Hub 验证身份并决定设备访问权限，Desktop 不解析该字段。发布顺序为官网、Hub、Desktop；不按设备名称合并或删除历史记录。
+Desktop 的设备 ID 属于本地安装，普通退出和重连不撤销注册或改变 ID；同账号登录复用原设备、自定义名称和公网地址。手机主动移除使用设备 DELETE 接口，撤销并关闭在线连接。普通注册无法撤销移除。Desktop 手动开启时提交 `reactivate: true`，由 Hub 验证账号归属并在事务中恢复原记录。发布顺序为 Hub、Desktop、官网。
+
+Use `SSO_JWT_SUBJECT_ALIASES_FILE` with the private issuer CSV export when rotating subjects to UUIDs. It maps verified UUID subjects to the previously stored `user:<id>` identity. The configured identity claim must be `sub`. Preserve the mapping when maintaining account and device ownership.
