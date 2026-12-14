@@ -1,6 +1,6 @@
 # T2：Desktop 冻结、上传与逐项省略反馈
 
-状态：待执行。责任仓库：`zenmind-desktop`。前置：T1 的候选合同和读取入口；T4 可用后完成真实上传联调。技术合同以 [01](01-solution.md) 为准。
+状态：待执行。责任仓库：`Desktop`。前置：T1 的候选合同和读取入口；T4 可用后完成真实上传联调。技术合同以 [01](01-solution.md) 为准。
 
 ## 1. 责任与改动入口
 
@@ -8,7 +8,7 @@ Desktop 只消费清单并冻结文件，不解析 Markdown、HTML 或工具输�
 
 | 现有入口 | 修改目的 |
 | --- | --- |
-| [html-worker.ts](../../../zenmind-desktop/src/main/modules/conversation-share/html-worker.ts) | 有界读取、完整性校验、预算选择、最终快照 |
+| Desktop 仓库内的 `src/main/modules/conversation-share/html-worker.ts` | 有界读取、完整性校验、预算选择、最终快照 |
 | `src/main/modules/conversation-share/export-contract.ts`、`html-render-service.ts` | 传递同一份省略结果，保留新增字段 |
 | `src/main/modules/conversation-share/controller.ts`、`tunnel-client.ts` | 上传保持原契约；返回创建结果和逐项原因 |
 | `src/shared/contracts/copilot.ts` | 结果契约的唯一源定义 |

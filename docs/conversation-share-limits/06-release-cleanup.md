@@ -13,4 +13,4 @@
 
 最终临时备份、Go 缓存及构建验证二进制已删除，已验证临时目录不存在；四仓状态/diff、真实配置、非修复文件和历史资产审计通过。
 
-审计发现同期新增 16 个 ignored 品牌构建文件，位于 `zenmind-desktop/build/brands/cutej/renderer/`。本轮未调用该品牌 renderer 生成命令，无法确认其归属，按用户清理规则保留，不将其作为本任务临时文件删除。
+审计发现同期新增 16 个 ignored 品牌构建文件，位于 Desktop 仓库的 `build/brands/<brandId>/renderer/`。本轮未调用该品牌 renderer 生成命令，无法确认其归属，按用户清理规则保留，不将其作为本任务临时文件删除。

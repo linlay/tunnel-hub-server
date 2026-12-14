@@ -167,6 +167,7 @@ func staticHandler(dist string) http.Handler {
 
 func configureShareTemplates(cfg config.RelayConfig, db *store.DB, logger *slog.Logger, adminServer *admin.Server, desktopServer *desktopapi.Server) *shareassets.Bundle {
 	conversationAssets := shareassets.NewManagedBundle(filepath.Join(cfg.ConversationShareResourceDir, "templates"))
+	conversationAssets.SetBrandIcon(cfg.BrandID, cfg.ConversationShareResourceDir)
 	desktopServer.SetConversationShareRenderer(conversationAssets)
 	versions, err := conversationAssets.Versions()
 	if err != nil {

@@ -28,7 +28,7 @@
 | 编号 | 执行文档 | 唯一主要责任 | 前置依赖 | 完成产物 |
 | --- | --- | --- | --- | --- |
 | T1 | [Platform 快照与资源入口](02-platform-snapshot-resources.md) | `agent-platform`：内容投影、单次发现、Chat 文件读取 | 01 协议已固定 | 完整候选目录、引用关系、受限读取入口 |
-| T2 | [Desktop 冻结与省略反馈](03-desktop-freeze-feedback.md) | `zenmind-desktop`：冻结、预算、上传、创建结果 | T1；T4 可用后联调 | 成功资源与逐项省略清单，契约生成结果 |
+| T2 | [Desktop 冻结与省略反馈](03-desktop-freeze-feedback.md) | `Desktop`：冻结、预算、上传、创建结果 | T1；T4 可用后联调 | 成功资源与逐项省略清单，契约生成结果 |
 | T3 | [共享渲染边界](04-shared-rendering-boundaries.md) | `agent-webclient`：共享展示与宿主能力分离 | 可先独立实施；新字段适配依赖 01 | 无主应用运行时依赖的只读渲染链 |
 | T4 | [Tunnel 资源服务](05-tunnel-resource-serving.md) | `tunnel-hub-server`：上传校验、授权、Range、隔离文档响应 | 01；HTML 最小联调与 T5 协作 | 兼容旧快照的附件服务 |
 | T5 | [公开附件预览](06-public-attachment-preview.md) | `agent-webclient`：统一附件预览与 HTML bootstrap | T3、T4；真实数据验收依赖 T1/T2 | 四类预览、原因占位、HTML 独立隔离 |
@@ -69,6 +69,6 @@ T1/T2 不实现预览 UI；T4 不解释会话内容或发现文件；T3 不重�
 | `tunnel-hub-server` | `ae254c020545b38205058f9a5efe5272486ae494` |
 | `agent-platform` | `55d70b9d5a4da4f042331a8a5e403aea117355bd` |
 | `agent-webclient` | `cec817da264bc02514a09f38735d97a1650c0610` |
-| `zenmind-desktop` | `73e3b3c8a64908baa70f50623cad4ba925eb906e` |
+| `Desktop` | `73e3b3c8a64908baa70f50623cad4ba925eb906e` |
 
 任务执行后在对应子任务末尾填写实际变更、删除项、检查结果、未完成项和清理结果；技术合同变化同步修改 01。不得把本方案中的预期结果当作测试记录。

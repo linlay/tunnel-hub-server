@@ -13,7 +13,9 @@ import (
 	"io/fs"
 	"net/http"
 	"net/url"
+	"os"
 	"path"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -44,6 +46,8 @@ type assetManifest struct {
 }
 
 type Bundle struct {
+	brandIconPath        string
+	brandIconDir         string
 	assetPaths           map[string]bool
 	managed              *templateStore
 	observeResource      func(context.Context, string)
@@ -203,7 +207,7 @@ func (b *Bundle) render(snapshot []byte, assetOrigin, brandID, productName, prod
 	htmlBytes = bytes.Replace(htmlBytes, []byte(canReshareMeta),
 		[]byte(`<meta name="conversation-export-can-reshare" content="`+strconv.FormatBool(canReshare)+`" />`), 1)
 	htmlBytes = bytes.ReplaceAll(htmlBytes, []byte(assetOriginMarker), []byte(origin))
-	if !brandScheme.MatchString(brandID) || reservedSchemes[brandID] || strings.TrimSpace(productName) == "" {
+	if !validBrandID(brandID) || strings.TrimSpace(productName) == "" {
 		return nil, errors.New("public share brand is invalid")
 	}
 	if bytes.Count(htmlBytes, []byte(publicBrandMeta)) != 1 {
@@ -245,10 +249,38 @@ func normalizedProductDownloadPageURL(value string) (string, error) {
 	return parsed.String(), nil
 }
 
+func validBrandID(id string) bool {
+	return brandScheme.MatchString(id) && !reservedSchemes[id]
+}
+
+// SetBrandIcon binds one public URL to the deployment's read-only directory before serving.
+func (b *Bundle) SetBrandIcon(brandID, resourceDir string) {
+	if validBrandID(brandID) && filepath.IsAbs(resourceDir) {
+		b.brandIconPath = PublicPathPrefix + "brand/" + brandID + "/icon.png"
+		b.brandIconDir = filepath.Join(resourceDir, "brand-assets")
+	}
+}
+
 func (b *Bundle) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.Header().Set("Allow", "GET, HEAD")
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if b.brandIconPath != "" && r.URL.EscapedPath() == b.brandIconPath {
+		file, err := os.OpenInRoot(b.brandIconDir, "icon.png")
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		defer file.Close()
+		info, err := file.Stat()
+		if err != nil || !info.Mode().IsRegular() {
+			http.NotFound(w, r)
+			return
+		}
+		setAssetHeaders(w.Header(), "image/png", "no-cache")
+		http.ServeContent(w, r, "icon.png", info.ModTime(), file)
 		return
 	}
 	if r.URL.Path == TemplatePublicPath {
@@ -263,7 +295,7 @@ func (b *Bundle) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	relativePath := strings.TrimPrefix(r.URL.Path, PublicPathPrefix)
 	assetSet, assetPath, found := strings.Cut(relativePath, "/")
 	if relativePath == r.URL.Path || !found ||
-		!regexp.MustCompile(`^[a-f0-9]{64}$`).MatchString(assetSet) ||
+		!assetSetPattern.MatchString(assetSet) ||
 		assetPath != path.Clean(assetPath) || !relativeAssetPath.MatchString(assetPath) {
 		http.NotFound(w, r)
 		return
@@ -309,12 +341,7 @@ func (b *Bundle) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	header := w.Header()
-	header.Set("Cache-Control", "public, max-age=31536000, immutable")
-	header.Set("Access-Control-Allow-Origin", "*")
-	header.Set("Cross-Origin-Resource-Policy", "cross-origin")
-	header.Set("X-Content-Type-Options", "nosniff")
-	header.Set("Content-Type", assetContentType(relativePath))
+	setAssetHeaders(w.Header(), assetContentType(relativePath), "public, max-age=31536000, immutable")
 	response := &assetResponseWriter{ResponseWriter: w}
 	fileServer.ServeHTTP(response, r)
 	if r.Method == http.MethodGet && b.observeResource != nil && !response.failed &&
@@ -323,19 +350,22 @@ func (b *Bundle) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func setAssetHeaders(header http.Header, contentType, cacheControl string) {
+	header.Set("Cache-Control", cacheControl)
+	header.Set("Access-Control-Allow-Origin", "*")
+	header.Set("Cross-Origin-Resource-Policy", "cross-origin")
+	header.Set("X-Content-Type-Options", "nosniff")
+	header.Set("Content-Type", contentType)
+}
+
 func serveTemplate(w http.ResponseWriter, r *http.Request, template []byte) {
 	template, err := templateWithStyleNonce(template)
 	if err != nil {
 		http.Error(w, "conversation export template is unavailable", http.StatusInternalServerError)
 		return
 	}
-	header := w.Header()
-	header.Set("Cache-Control", "no-store")
-	header.Set("Access-Control-Allow-Origin", "*")
-	header.Set("Cross-Origin-Resource-Policy", "cross-origin")
-	header.Set("X-Content-Type-Options", "nosniff")
-	header.Set("Content-Type", "text/html; charset=utf-8")
-	header.Set("Content-Length", strconv.Itoa(len(template)))
+	setAssetHeaders(w.Header(), "text/html; charset=utf-8", "no-store")
+	w.Header().Set("Content-Length", strconv.Itoa(len(template)))
 	w.WriteHeader(http.StatusOK)
 	if r.Method == http.MethodGet {
 		_, _ = w.Write(template)
