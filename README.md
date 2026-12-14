@@ -306,7 +306,7 @@ curl -X POST https://hub.example.test/api/desktop/devices/register \
 
 通用分享 v2 使用 `POST/GET /api/desktop/v2/shares`、`GET /api/desktop/v2/shares/limits` 和 `DELETE /api/desktop/v2/shares/{id}`，继续由管理 SSO 取得所有者，不接受 userId 或旧对话请求头。创建 multipart 第一部分为 application/json 的 `manifest`，资源部分为 `resource:<id>`；字段以 `internal/sharecontract` 为准。v2 限额中的 maxManifestBytes 复用原正文额度，资源预算、staging、提交及失败补偿与旧协议共用；每次 POST 生成独立 ID。列表只查标题、类型、创建/访问时间等元数据，不加载内容或描述 BLOB。
 
-跨端用户操作与来源业务、插件/WebApp、在线服务接入见 sibling Desktop 的 [分享短链使用与对接](../zenmind-desktop/contracts/share-shortlink.md)。当前 Nginx 模板的 v2 创建路径虽然由 `/api/desktop/` 转发，却缺少旧分享上传入口的大小/请求缓冲覆盖；默认 100m 网关上限与 Hub 默认 101 MiB 总请求额度不一致，部署前需补齐并验证，不能把路由可达当作上传策略已经一致。此问题已核实但本轮未修改模板，不代表线上生效配置已复现。
+跨端用户操作与来源业务、插件/WebApp、在线服务接入见 Desktop 仓库的 `contracts/share-shortlink.md`《分享短链使用与对接》。当前 Nginx 模板的 v2 创建路径虽然由 `/api/desktop/` 转发，却缺少旧分享上传入口的大小/请求缓冲覆盖；默认 100m 网关上限与 Hub 默认 101 MiB 总请求额度不一致，部署前需补齐并验证，不能把路由可达当作上传策略已经一致。此问题已核实但本轮未修改模板，不代表线上生效配置已复现。
 
 公开 `/share/{id}` 默认 preview，`?action=resolve` 返回最小 JSON，`?action=download&resourceId={id}` 读取本分享资源，`?action=desktop` 提供品牌分享接收链接 `<品牌scheme>://share/open?v=1&url=<编码后的公开 HTTPS 分享地址>`。选择参数重复、未知动作、资源越界或 receiver/context/version、设备和在线绑定等覆盖请求均失败；同一 ID 所有行为共用撤销状态。资源公开读取复验长度和 SHA-256，禁止重定向和任意服务器路径。当前支持内置对话、安全元数据页、显式自包含预览包及已有 WebApp 发布绑定。
 
@@ -352,9 +352,13 @@ MySQL 启动只幂等新增通用分享表，不改变旧表、不批量撤销�
 
 `GET/HEAD /assets/conversation-export/{assetSet}/{file}` 提供通过完整内容 SHA-256 校验的不可变资源。WebClient 的 `npm run release:conversation-export` 输出完整 ZIP，管理员在现有版本页上传后手动启用；上传不改变当前版本。新页面使用持久选择的完整包，历史资源 URL 和字节保留，不删除、不 GC。
 
+同一份模板 ZIP 可在不同部署复用。公开页面根据 `BRAND_ID`、`PRODUCT_NAME`、`PRODUCT_DOWNLOAD_PAGE_URL` 和 `SHARE_PUBLIC_BASE_URL` 生成入口及资源地址。下载到本地的 HTML 只使用客户端提供的品牌 ID 和资源源站，不显示公开入口。
+
+`GET/HEAD /assets/conversation-export/brand/{brandId}/icon.png` 只接受当前部署的品牌 ID，固定读取 `<CONVERSATION_SHARE_RESOURCE_DIR>/brand-assets/icon.png`。部署时将包含该文件的目录只读挂载到 `brand-assets`，保留父目录的可写持久卷。图标不进入模板 ZIP 或仓库。两处现有资源转发规则均覆盖此地址。图标响应要求重新验证缓存，ID 不匹配或缺图返回 404，页面使用通用 SVG。
+
 单 Relay 独占 `CONVERSATION_SHARE_RESOURCE_DIR/templates`。首次空目录初始化使用既有内置渲染资源，按完整包算法计算身份并持久保存模板包与 `current`；只调整包元数据及模板中的版本引用，不更新 JS/CSS/font 或页面内容，缺失的构建来源记为 null。原内置资源 URL 继续提供原字节。以后重启/更换二进制仍读取持久选择。上传包不可覆盖；同内容不同 commit 视为已存在，保留首次来源。commit/dirty 的 null 表示未知，来源不是签名。
 
-首次升级需部署支持上传的 Hub，并在升级前备份资源卷、核对单写者实例；本次保留既有内置初始资源，后续模板 release 只生成 ZIP，不要求同步 Hub 源码。显式 sync/check-sync 仅用于另行维护内置包。后续 ZIP 上传与启用无需重建/重启 Hub。回滚模板通过启用已保留完整版本完成，历史仅资源条目不能启用。请保留支持上传能力的 Hub 回退版本：更老的二进制可能不能服务运行时上传版本的 URL。
+升级前备份资源卷并核对单写者实例。更新内置包只影响空目录的首次初始化，已有部署仍需通过管理页手动启用新版 ZIP。后续模板发布只生成 ZIP，无需同步 Hub 源码。显式 sync/check-sync 仅用于另行维护内置包。后续 ZIP 上传与启用无需重建/重启 Hub。回滚模板通过启用已保留完整版本完成，历史仅资源条目不能启用。请保留支持上传能力的 Hub 回退版本：更老的二进制可能不能服务运行时上传版本的 URL。
 
 当前模板不可用时模板/分享返回 503，管理入口和有效历史资源仍可用；检查版本页错误并显式启用有效完整包恢复，不自动回退。current 缺失/非法、当前包损坏或持久化结果不确定时不静默覆盖。崩溃残留 `.upload-*` / `.current-*` 不作为版本、不自动清理；人工核对归属后处理。
 

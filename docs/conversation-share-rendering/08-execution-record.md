@@ -15,7 +15,7 @@
 | 仓库 | HEAD |
 | --- | --- |
 | agent-platform | `55d70b9d5a4da4f042331a8a5e403aea117355bd` |
-| zenmind-desktop | `73e3b3c8a64908baa70f50623cad4ba925eb906e` |
+| Desktop | `73e3b3c8a64908baa70f50623cad4ba925eb906e` |
 | agent-webclient | `cec817da264bc02514a09f38735d97a1650c0610` |
 | tunnel-hub-server | `ae254c020545b38205058f9a5efe5272486ae494` |
 

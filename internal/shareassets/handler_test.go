@@ -2,6 +2,7 @@ package shareassets
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -10,7 +11,9 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -221,12 +224,54 @@ func TestHandlerStillServesHistoricalAssetSets(t *testing.T) {
 	}
 }
 
+func TestDeploymentBrandIcon(t *testing.T) {
+	root := t.TempDir()
+	bundle := NewBundle()
+	bundle.SetBrandIcon("sample-a", root)
+	bundle.SetResourceObserver(func(context.Context, string) { t.Fatal("icon counted as a versioned resource") })
+	const iconURL = PublicPathPrefix + "brand/sample-a/icon.png"
+	request := func(method, url string, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		w := httptest.NewRecorder()
+		bundle.ServeHTTP(w, httptest.NewRequest(method, url, nil))
+		if w.Code != status {
+			t.Fatalf("%s %s: got %d, want %d", method, url, w.Code, status)
+		}
+		return w
+	}
+	request("GET", iconURL, 404)
+	dir := filepath.Join(root, "brand-assets")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	const png = "\x89PNG\r\n\x1a\n"
+	if err := os.WriteFile(filepath.Join(dir, "icon.png"), []byte(png), 0400); err != nil {
+		t.Fatal(err)
+	}
+	for _, method := range []string{"GET", "HEAD"} {
+		w := request(method, iconURL, 200)
+		h := w.Header()
+		if h.Get("Content-Type") != "image/png" || h.Get("Content-Length") != "8" ||
+			h.Get("Cache-Control") != "no-cache" || h.Get("Access-Control-Allow-Origin") != "*" ||
+			h.Get("Cross-Origin-Resource-Policy") != "cross-origin" || h.Get("X-Content-Type-Options") != "nosniff" {
+			t.Fatal(h)
+		}
+		if method == "GET" && w.Body.String() != png || method == "HEAD" && w.Body.Len() != 0 {
+			t.Fatalf("unexpected %s body: %q", method, w.Body.String())
+		}
+	}
+	request("POST", iconURL, 405)
+	for _, name := range []string{"sample-b/icon.png", "sample-a/icon.svg", "sample-a/../sample-a/icon.png", "sample-a%2ficon.png", "sample-a/icon.png/"} {
+		request("GET", PublicPathPrefix+"brand/"+name, 404)
+	}
+}
+
 func TestHandlerServesSVGAsAnImage(t *testing.T) {
-	brandIconPath := findEmbeddedAsset(t, ".svg")
+	svgPath := findEmbeddedAsset(t, ".svg")
 	response := httptest.NewRecorder()
 	NewHandler().ServeHTTP(
 		response,
-		httptest.NewRequest(http.MethodGet, PublicPathPrefix+brandIconPath, nil),
+		httptest.NewRequest(http.MethodGet, PublicPathPrefix+svgPath, nil),
 	)
 	if response.Code != http.StatusOK || response.Header().Get("Content-Type") != "image/svg+xml" {
 		t.Fatalf("status=%d content-type=%q", response.Code, response.Header().Get("Content-Type"))
@@ -323,7 +368,7 @@ func TestUnversionedPreviewCompatibilityMatchesEmbeddedHistory(t *testing.T) {
 func TestBundleRendersHTMLSafeSnapshotWithCurrentAssets(t *testing.T) {
 	bundle := NewBundle()
 	snapshot := []byte(`{"version":1,"title":"</script>&  "}`)
-	html, _, err := bundle.RenderVersion(snapshot, "https://share.example.test", "zenmind", "ZenMind", "", true)
+	html, _, err := bundle.RenderVersion(snapshot, "https://share.example.test", "sample-a", "Sample A", "", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -362,15 +407,15 @@ func TestBundleInjectsOnlyValidatedPublicBrand(t *testing.T) {
 	bundle := NewBundle()
 	snapshot := []byte(`{"version":1,"title":"shared"}`)
 	for _, brand := range []struct{ id, name string }{
-		{"zenmind", `ZenMind "<&>`},
-		{"cutej", "CuteJ"},
+		{"sample-a", `Sample A "<&>`},
+		{"sample-b", "Sample B"},
 	} {
-		page, _, err := bundle.RenderVersion(snapshot, "https://share.example.test", brand.id, brand.name, "", true)
+		page, version, err := bundle.RenderVersion(snapshot, "https://share.example.test", brand.id, brand.name, "", true)
 		if err != nil {
 			t.Fatal(err)
 		}
 		body := string(page)
-		if strings.Contains(body, publicBrandMeta) || !strings.Contains(body, `&#34;openScheme&#34;`) {
+		if version != bundle.CurrentAssetSet() || strings.Contains(body, publicBrandMeta) || !strings.Contains(body, `&#34;openScheme&#34;`) {
 			t.Fatalf("brand metadata absent for %s", brand.id)
 		}
 		if strings.Contains(body, `"<&>`) || !strings.Contains(body, brand.id) {
@@ -399,8 +444,8 @@ func TestBundleInjectsOnlyValidatedProductDownloadPage(t *testing.T) {
 	page, _, err := bundle.RenderVersion(
 		snapshot,
 		"https://share.example.test",
-		"zenmind",
-		"ZenMind",
+		"sample-a",
+		"Sample A",
 		"https://download.example.test/product?source=share&campaign=desktop#install",
 		true,
 	)
@@ -419,12 +464,12 @@ func TestBundleInjectsOnlyValidatedProductDownloadPage(t *testing.T) {
 		"/relative/download",
 		"https://user:secret@download.example.test/product",
 	} {
-		if _, _, err := bundle.RenderVersion(snapshot, "https://share.example.test", "zenmind", "ZenMind", value, true); err == nil {
+		if _, _, err := bundle.RenderVersion(snapshot, "https://share.example.test", "sample-a", "Sample A", value, true); err == nil {
 			t.Fatalf("accepted unsafe product download page %q", value)
 		}
 	}
 
-	page, _, err = bundle.RenderVersion(snapshot, "https://share.example.test", "zenmind", "ZenMind", "", true)
+	page, _, err = bundle.RenderVersion(snapshot, "https://share.example.test", "sample-a", "Sample A", "", true)
 	if err != nil {
 		t.Fatal(err)
 	}

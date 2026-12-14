@@ -20,6 +20,8 @@ services:
     volumes:
       - ./configs/jwt-public.pem:/configs/jwt-public.pem:ro
       - conversation-share-data:/data/conversation-shares
+      # Optional deployment icon. Mount a directory containing icon.png.
+      # - /absolute/path/to/brand-assets:/data/conversation-shares/brand-assets:ro
 
   public:
     image: tunnel-hub-public

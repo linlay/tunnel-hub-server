@@ -348,7 +348,7 @@
         "only the physical realtime client constructs the Agent Platform /ws URL",
         "page-level copilot controls sidebar visibility and assistant agent following",
         "primary sidebar navigation uses separate compact and rail SVG families",
-        "public source keeps ZenMind literals out of shared paths except brand-specific defaults",
+        "public source keeps product name literals out of shared paths except brand-specific defaults",
         "renderer diagnostics keep warnings out of error.log and flush before quit",
         "restoreRunningServices skips install-only container hub and restores other optional services",
         "runExecFile resolves when a daemon child keeps stdout open",
