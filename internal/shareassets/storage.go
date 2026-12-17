@@ -2,9 +2,11 @@ package shareassets
 
 import (
 	"archive/zip"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image/png"
 	"io"
 	"io/fs"
 	"net/http"
@@ -303,6 +305,45 @@ func (s *templateStore) commit(stage string) (string, bool, error) {
 	s.mu.Unlock()
 	return v.AssetSet, false, nil
 }
+
+const MaxBrandIconBytes = 1 << 20
+
+var ErrInvalidBrandIcon = errors.New("expected a PNG up to 1024 x 1024 pixels")
+
+// SaveBrandIcon replaces the deployment icon independently of template activation.
+func (b *Bundle) SaveBrandIcon(data []byte) error {
+	dir := b.brandIconDir
+	if dir == "" {
+		return ErrUnavailable
+	}
+	cfg, err := png.DecodeConfig(bytes.NewReader(data))
+	if err != nil || len(data) > MaxBrandIconBytes || cfg.Width > 1024 || cfg.Height > 1024 {
+		return ErrInvalidBrandIcon
+	}
+	reader := bytes.NewReader(data)
+	if _, err := png.Decode(reader); err != nil || reader.Len() != 0 {
+		return ErrInvalidBrandIcon
+	}
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
+		return ErrUnavailable
+	}
+	file, err := os.CreateTemp(dir, ".icon-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	if _, err = file.Write(data); err == nil {
+		err = file.Sync()
+	}
+	if err = errors.Join(err, file.Close()); err != nil {
+		return err
+	}
+	return os.Rename(file.Name(), filepath.Join(dir, "icon.png"))
+}
+
 func (b *Bundle) Upload(reader io.ReaderAt, size int64) (string, bool, error) {
 	if b.managed == nil {
 		return "", false, ErrUnavailable

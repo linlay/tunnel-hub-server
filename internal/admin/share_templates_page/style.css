@@ -12,6 +12,12 @@ p { line-height: 1.65; }
 .card { border: 1px solid #dfe5e2; background: white; border-radius: 12px; }
 .notice { padding: 16px 20px; background: #eaf2ee; border-left: 3px solid #51856d; font-size: 14px; line-height: 1.7; margin: 20px 0; }
 .toolbar { flex-wrap: wrap; margin-top: 26px; }
+.brand { padding: 18px 20px; }
+.brand h2 { font-size: 17px; margin: 0; }
+.brand .toolbar, .brand p { margin: 12px 0 0; }
+.brand img { object-fit: contain; }
+.brand label { flex-wrap: wrap; max-width: 100%; }
+.brand input { max-width: 100%; }
 label { display: flex; align-items: center; gap: 10px; font-size: 14px; }
 button,select,input { font: inherit; border: 1px solid #ccd7d0; border-radius: 6px; background: white; color: inherit; padding: 9px 12px; }
 button { cursor: pointer; font-size: 13px; white-space: nowrap; }

@@ -20,6 +20,8 @@ import (
 
 func (s *Server) SetShareTemplates(bundle *shareassets.Bundle) { s.shareTemplates = bundle }
 
+const brandIconUploadPath = "/api/admin/share-templates/brand-icon"
+
 type shareTemplateItem struct {
 	shareassets.Version
 	Usage *store.ShareTemplateUsage `json:"usage"`
@@ -27,7 +29,8 @@ type shareTemplateItem struct {
 
 func (s *Server) handleShareTemplates(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	if r.URL.Path == "/api/admin/share-templates/upload" || regexp.MustCompile(`^/api/admin/share-templates/[a-f0-9]{64}/activate$`).MatchString(r.URL.Path) {
+	if r.URL.Path == brandIconUploadPath || r.URL.Path == "/api/admin/share-templates/upload" ||
+		regexp.MustCompile(`^/api/admin/share-templates/[a-f0-9]{64}/activate$`).MatchString(r.URL.Path) {
 		s.handleShareTemplateWrite(w, r)
 		return
 	}
@@ -115,7 +118,11 @@ func (s *Server) handleShareTemplates(w http.ResponseWriter, r *http.Request) {
 		}
 		items = append(items, item)
 	}
-	response := map[string]any{"items": items, "days": days, "startDay": startDay, "endDay": endDay, "currentAssetSet": nil, "maxUploadBytes": shareassets.MaxUploadBytes, "uploadEnabled": s.shareTemplates.UploadEnabled()}
+	response := map[string]any{
+		"items": items, "days": days, "startDay": startDay, "endDay": endDay, "currentAssetSet": nil,
+		"maxUploadBytes": shareassets.MaxUploadBytes, "uploadEnabled": s.shareTemplates.UploadEnabled(),
+		"brandId": s.Config.BrandID, "brandIconUrl": s.shareTemplates.BrandIconURL(),
+	}
 	if current := s.shareTemplates.CurrentAssetSet(); current != "" {
 		response["currentAssetSet"] = current
 	}
@@ -163,17 +170,24 @@ func (s *Server) handleShareTemplateWrite(w http.ResponseWriter, r *http.Request
 		writeJSON(w, 200, map[string]any{"currentAssetSet": s.shareTemplates.CurrentAssetSet()})
 		return
 	}
-	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if err != nil || mediaType != "application/zip" {
-		writeError(w, 415, "application/zip required")
+	expected, limit := "application/zip", shareassets.MaxUploadBytes
+	if r.URL.Path == brandIconUploadPath {
+		expected, limit = "image/png", shareassets.MaxBrandIconBytes
+	}
+	if mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mediaType != expected {
+		writeError(w, 415, expected+" required")
 		return
 	}
-	if r.ContentLength > shareassets.MaxUploadBytes {
-		writeError(w, 413, "template package exceeds size limit")
+	if r.ContentLength > limit {
+		writeError(w, 413, "upload exceeds size limit")
 		return
 	}
-	body := http.MaxBytesReader(w, r.Body, shareassets.MaxUploadBytes)
+	body := http.MaxBytesReader(w, r.Body, limit)
 	defer body.Close()
+	if r.URL.Path == brandIconUploadPath {
+		s.uploadBrandIcon(w, body)
+		return
+	}
 	file, err := os.CreateTemp("", "share-template-http-*.zip")
 	if err != nil {
 		s.writeTemplateError(w, shareassets.ErrUnavailable)
@@ -187,12 +201,7 @@ func (s *Server) handleShareTemplateWrite(w http.ResponseWriter, r *http.Request
 	}()
 	size, err := io.Copy(file, body)
 	if err != nil {
-		var limit *http.MaxBytesError
-		if errors.As(err, &limit) {
-			writeError(w, 413, "template package exceeds size limit")
-		} else {
-			writeError(w, 400, "incomplete template upload")
-		}
+		writeUploadReadError(w, err)
 		return
 	}
 	id, exists, err := s.shareTemplates.Upload(file, size)
@@ -207,6 +216,34 @@ func (s *Server) handleShareTemplateWrite(w http.ResponseWriter, r *http.Request
 	}
 	writeJSON(w, 200, map[string]any{"assetSet": id, "alreadyExists": exists})
 }
+
+func writeUploadReadError(w http.ResponseWriter, err error) {
+	var limit *http.MaxBytesError
+	if errors.As(err, &limit) {
+		writeError(w, 413, "upload exceeds size limit")
+	} else {
+		writeError(w, 400, "incomplete upload")
+	}
+}
+
+func (s *Server) uploadBrandIcon(w http.ResponseWriter, body io.Reader) {
+	data, err := io.ReadAll(body)
+	if err != nil {
+		writeUploadReadError(w, err)
+		return
+	}
+	err = s.shareTemplates.SaveBrandIcon(data)
+	switch {
+	case errors.Is(err, shareassets.ErrInvalidBrandIcon):
+		writeError(w, 400, err.Error())
+	case err != nil:
+		s.Logger.Error("save brand icon", "error", err)
+		writeError(w, 503, "brand icon storage is not writable")
+	default:
+		writeJSON(w, 200, map[string]string{"brandIconUrl": s.shareTemplates.BrandIconURL()})
+	}
+}
+
 func (s *Server) writeTemplateError(w http.ResponseWriter, err error) {
 	status, message := 503, "template storage unavailable"
 	switch {

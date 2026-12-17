@@ -21,6 +21,18 @@
   </section>
   <section id="dashboard" hidden>
     <div class="notice">分享页打开时使用当前模板。历史资源可能仍被已导出的 HTML 使用；未观察到请求不代表可以删除。</div>
+    <section class="card brand" aria-labelledby="brand-title">
+      <h2 id="brand-title">品牌图标</h2>
+      <div class="toolbar">
+        <img id="brand-icon" width="48" height="48" alt="当前品牌图标" hidden>
+        <span id="icon-status" class="muted" role="status"></span>
+        <span>当前品牌 <strong id="brand-id"></strong></span>
+        <label>选择 PNG<input id="icon-file" type="file" accept=".png,image/png"></label>
+        <button id="upload-icon">上传图标</button>
+        <span id="icon-message" role="status"></span>
+      </div>
+      <p class="muted">建议 256 × 256 像素，宽高各不超过 1024 像素，文件不超过 1 MiB。上传会替换当前图标。使用内置图标的旧模板需先切换到支持外部图标的版本。</p>
+    </section>
     <div class="toolbar">
       <label>模板 ZIP<input id="template-file" type="file" accept=".zip,application/zip"></label>
       <button id="upload" disabled>上传</button><span id="upload-limit" class="muted"></span>

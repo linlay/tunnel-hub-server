@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -90,10 +89,30 @@ func templateWriteRequest(path string, data []byte) *http.Request {
 }
 func TestTemplateUploadActivateAndRecovery(t *testing.T) {
 	server, _ := newAdminTestServer(t)
-	root := t.TempDir()
+	resources := t.TempDir()
+	root := filepath.Join(resources, "templates")
 	bundle := shareassets.NewManagedBundle(root)
+	bundle.SetBrandIcon("sample-a", resources)
 	server.SetShareTemplates(bundle)
 	initial := bundle.CurrentAssetSet()
+	icon := testIconPNG(t, 128, 128)
+	var etag, modified string
+	for _, data := range [][]byte{testIconPNG(t, 32, 32), icon} {
+		w := httptest.NewRecorder()
+		server.ServeHTTP(w, iconRequest(data))
+		if w.Code != 200 || bundle.CurrentAssetSet() != initial {
+			t.Fatal(w.Code, w.Body.String())
+		}
+		req := httptest.NewRequest("GET", bundle.BrandIconURL(), nil)
+		req.Header.Set("If-None-Match", etag)
+		req.Header.Set("If-Modified-Since", modified)
+		w = httptest.NewRecorder()
+		bundle.ServeHTTP(w, req)
+		etag, modified = w.Header().Get("ETag"), w.Header().Get("Last-Modified")
+		if w.Code != 200 || etag == "" || modified == "" || !bytes.Equal(w.Body.Bytes(), data) {
+			t.Fatal("replacement did not return the latest icon")
+		}
+	}
 	temp := t.TempDir()
 	t.Setenv("TMPDIR", temp)
 	data, id := templateUploadFixture(t, root, "<!--new HTML-->", strings.Repeat("a", 40))
@@ -138,6 +157,7 @@ func TestTemplateUploadActivateAndRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	bundle = shareassets.NewManagedBundle(root)
+	bundle.SetBrandIcon("sample-a", resources)
 	server.SetShareTemplates(bundle)
 	w = httptest.NewRecorder()
 	server.ServeHTTP(w, authedAdminRequest("GET", "/api/admin/share-templates", ""))
@@ -149,15 +169,37 @@ func TestTemplateUploadActivateAndRecovery(t *testing.T) {
 	if w.Code != 200 || bundle.CurrentAssetSet() != initial {
 		t.Fatal(w.Code, w.Body.String())
 	}
+	req := httptest.NewRequest("GET", bundle.BrandIconURL(), nil)
+	req.Header.Set("If-None-Match", etag)
+	w = httptest.NewRecorder()
+	bundle.ServeHTTP(w, req)
+	if w.Code != 304 || w.Body.Len() != 0 {
+		t.Fatal("unchanged icon should survive template switch and reopen without retransmission")
+	}
+	if entries, err := os.ReadDir(filepath.Join(resources, "brand-assets")); err != nil || len(entries) != 1 || entries[0].Name() != "icon.png" {
+		t.Fatal("unexpected icon directory", entries, err)
+	}
 	if entries, err := os.ReadDir(temp); err != nil || len(entries) != 0 {
 		t.Fatal("temporary ZIP leak", entries, err)
 	}
 }
 func TestTemplateWriteBoundaries(t *testing.T) {
 	server, _ := newAdminTestServer(t)
+	checkUpload := func(t *testing.T, r *http.Request, status int) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		server.ServeHTTP(w, r)
+		if w.Code != status {
+			t.Fatalf("%s: got %d, want %d: %s", r.URL.Path, w.Code, status, w.Body.String())
+		}
+	}
 	root := t.TempDir()
 	bundle := shareassets.NewManagedBundle(root)
+	assets := t.TempDir()
+	bundle.SetBrandIcon("sample-a", assets)
+	icon := testIconPNG(t, 32, 32)
 	server.SetShareTemplates(bundle)
+	checkUpload(t, iconRequest(icon), 200)
 	initial := bundle.CurrentAssetSet()
 	for _, tc := range []struct {
 		name   string
@@ -175,19 +217,22 @@ func TestTemplateWriteBoundaries(t *testing.T) {
 		{"method", 405, func(r *http.Request) { r.Method = "GET" }},
 		{"media", 415, func(r *http.Request) { r.Header.Set("Content-Type", "application/json") }},
 		{"size", 413, func(r *http.Request) { r.ContentLength = shareassets.MaxUploadBytes + 1 }},
-		{"bad-zip", 400, func(r *http.Request) {}},
 		{"query", 400, func(r *http.Request) { r.URL.RawQuery = "assetSet=other" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := templateWriteRequest("/api/admin/share-templates/upload", []byte("bad"))
-			tc.mutate(r)
-			w := httptest.NewRecorder()
-			server.ServeHTTP(w, r)
-			if w.Code != tc.status {
-				t.Fatal(w.Code, w.Body.String())
+			for _, r := range []*http.Request{templateWriteRequest("/api/admin/share-templates/upload", nil), iconRequest(icon)} {
+				tc.mutate(r)
+				checkUpload(t, r, tc.status)
 			}
 		})
 	}
+	checkUpload(t, templateWriteRequest("/api/admin/share-templates/upload", []byte("bad")), 400)
+	for _, bad := range [][]byte{[]byte("<svg/>"), icon[:len(icon)-5], append(bytes.Clone(icon), 0), testIconPNG(t, 1025, 1), testIconPNG(t, 1, 1025)} {
+		checkUpload(t, iconRequest(bad), 400)
+	}
+	large := iconRequest(make([]byte, shareassets.MaxBrandIconBytes+1))
+	large.ContentLength = -1
+	checkUpload(t, large, 413)
 	for _, id := range []string{strings.Repeat("f", 64), "bad"} {
 		w := httptest.NewRecorder()
 		server.ServeHTTP(w, templateWriteRequest("/api/admin/share-templates/"+id+"/activate", nil))
@@ -199,11 +244,7 @@ func TestTemplateWriteBoundaries(t *testing.T) {
 	r := templateWriteRequest("/api/admin/share-templates/upload", nil)
 	r.ContentLength = -1
 	r.Body = io.NopCloser(io.LimitReader(zeroReader{}, shareassets.MaxUploadBytes+1))
-	w := httptest.NewRecorder()
-	server.ServeHTTP(w, r)
-	if w.Code != 413 {
-		t.Fatal(w.Code, w.Body.String())
-	}
+	checkUpload(t, r, 413)
 	if bundle.CurrentAssetSet() != initial {
 		t.Fatal("rejected request changed current")
 	}
@@ -214,11 +255,25 @@ func TestTemplateWriteBoundaries(t *testing.T) {
 	if bundle.UploadEnabled() {
 		t.Fatal("read-only root enabled")
 	}
-	w = httptest.NewRecorder()
 	valid, _ := templateUploadFixture(t, root, "", "")
-	server.ServeHTTP(w, templateWriteRequest("/api/admin/share-templates/upload", valid))
-	if w.Code != 503 {
-		t.Fatal(fmt.Sprint(w.Code, w.Body.String()))
+	checkUpload(t, templateWriteRequest("/api/admin/share-templates/upload", valid), 503)
+	dir, other := filepath.Join(assets, "brand-assets"), t.TempDir()
+	if err := os.Symlink(dir, filepath.Join(other, "brand-assets")); err != nil {
+		t.Fatal(err)
+	}
+	bundle.SetBrandIcon("sample-a", other)
+	replacement := testIconPNG(t, 64, 64)
+	checkUpload(t, iconRequest(replacement), 503)
+	bundle.SetBrandIcon("sample-a", assets)
+	if err := os.Chmod(dir, 0500); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(dir, 0700)
+	checkUpload(t, iconRequest(replacement), 503)
+	w := httptest.NewRecorder()
+	bundle.ServeHTTP(w, httptest.NewRequest("GET", bundle.BrandIconURL(), nil))
+	if w.Code != 200 || !bytes.Equal(w.Body.Bytes(), icon) {
+		t.Fatal("rejected upload changed existing icon")
 	}
 }
 
