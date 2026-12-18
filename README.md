@@ -354,7 +354,13 @@ MySQL 启动只幂等新增通用分享表，不改变旧表、不批量撤销�
 
 同一份模板 ZIP 可在不同部署复用。公开页面根据 `BRAND_ID`、`PRODUCT_NAME`、`PRODUCT_DOWNLOAD_PAGE_URL` 和 `SHARE_PUBLIC_BASE_URL` 生成入口及资源地址。下载到本地的 HTML 只使用客户端提供的品牌 ID 和资源源站，不显示公开入口。
 
-`GET/HEAD /assets/conversation-export/brand/{brandId}/icon.png` 只接受当前部署的品牌 ID，固定读取 `<CONVERSATION_SHARE_RESOURCE_DIR>/brand-assets/icon.png`。部署时将包含该文件的目录只读挂载到 `brand-assets`，保留父目录的可写持久卷。图标不进入模板 ZIP 或仓库。两处现有资源转发规则均覆盖此地址。图标响应要求重新验证缓存，ID 不匹配或缺图返回 404，页面使用通用 SVG。
+每个部署环境维护一张品牌图标。登录 Tunnel API 站点的 `/api/admin/share-templates/view`，在“品牌图标”中确认当前品牌，选择 PNG 并点击“上传图标”。建议使用 256 × 256 像素。再次上传会替换原图，校验或写入失败时保留原图。
+
+首次上线时，先上传图标并检查预览，再在同一页面上传并手动启用支持外部图标的 WebClient 模板 ZIP。使用内置 SVG 的旧模板不会读取上传的 PNG。启用新模板后，刷新已有分享页即可看到新图标，以后换图无需重新上传模板或重启服务。
+
+图标保存在 `<CONVERSATION_SHARE_RESOURCE_DIR>/brand-assets/icon.png`，与 `templates/` 分开。默认 Compose 配置使用现有 `conversation-share-data` 数据卷，重新部署时复用该卷即可保留图标。使用后台上传时需保证目录可写。若原先单独只读挂载了 `brand-assets`，请先备份原图，移除该子目录挂载并保留父数据卷，再从管理页上传。只读挂载仍可提供已有图标，上传会返回 503。
+
+`GET/HEAD /assets/conversation-export/brand/{brandId}/icon.png` 只接受当前部署的品牌 ID。图标响应要求重新验证缓存，ID 不匹配或缺图返回 404，支持外部图标的模板会显示通用 SVG。
 
 单 Relay 独占 `CONVERSATION_SHARE_RESOURCE_DIR/templates`。首次空目录初始化使用既有内置渲染资源，按完整包算法计算身份并持久保存模板包与 `current`；只调整包元数据及模板中的版本引用，不更新 JS/CSS/font 或页面内容，缺失的构建来源记为 null。原内置资源 URL 继续提供原字节。以后重启/更换二进制仍读取持久选择。上传包不可覆盖；同内容不同 commit 视为已存在，保留首次来源。commit/dirty 的 null 表示未知，来源不是签名。
 
@@ -364,9 +370,10 @@ MySQL 启动只幂等新增通用分享表，不改变旧表、不批量撤销�
 
 分享模板使用情况的内嵌管理页位于 Tunnel API origin 的 `/api/admin/share-templates/view`。它随 Relay 编译发布，复用 `/api/admin/login` 的本地管理员账号和 HttpOnly 会话 Cookie，不需要独立前端项目、构建或新增代理路径。页面壳不含管理数据；下列接口继续使用原有管理员 Cookie／SSO JWT 鉴权。页面登录表单仅支持现有本地管理员登录，SSO JWT 调用方使用接口。
 
-- `GET /api/admin/share-templates?days=7|30`（默认 30）：返回实时版本、当前选择/错误、可启用性、build 来源、上传能力/限制、文件数和字节数，以及区间内页面渲染次数、去重分享数、资源请求数。区间按 UTC 自然日包含今天；`startDay/endDay` 为实际日期，最近访问时间覆盖全部已采集记录。
+- `GET /api/admin/share-templates?days=7|30`（默认 30）返回当前部署的 `brandId` 和图标相对地址 `brandIconUrl`（未上传时为空字符串），以及实时版本、当前选择/错误、可启用性、build 来源、模板上传能力/限制、文件数和字节数、区间内页面渲染次数、去重分享数、资源请求数。区间按 UTC 自然日包含今天，`startDay/endDay` 为实际日期，最近访问时间覆盖全部已采集记录。
+- `POST /api/admin/share-templates/brand-icon` 使用 `Content-Type: image/png`，请求体为原始 PNG，最大 1 MiB，宽高各不超过 1024 像素。服务端固定使用当前品牌和存储路径，不接收查询参数。成功返回 200 和 `brandIconUrl`，不改变当前模板。
 - `POST /api/admin/share-templates/upload`：`Content-Type: application/zip`，原始 ZIP body，最大 64 MiB；返回 assetSet/alreadyExists，不启用。
-- `POST /api/admin/share-templates/{assetSet}/activate`：启用有效完整包，返回 currentAssetSet。两种写请求要求 `X-Template-Action: 1`；有 Origin 时必须可信同源，转发头不能放开校验。页面上传超时/断连时先刷新确认结果，不自动重试。
+- `POST /api/admin/share-templates/{assetSet}/activate` 启用有效完整包，返回 `currentAssetSet`。上述三种写请求均要求 `X-Template-Action: 1`，有 Origin 时必须可信同源，转发头不能放开校验。页面上传超时或断连时先刷新确认结果，不自动重试。
 - `GET /api/admin/share-templates/{assetSet}/shares?days=7|30`：返回区间内实际渲染过该版本的最近 100 条分享 ID、标题、渲染次数和最近渲染时间，包含已失效分享。只读元数据，不读取 snapshot/description BLOB，也不打开或领取一次性分享。
 
 唯一新增的 `share_template_usage_daily` 表按版本、UTC 日期与分享 ID 聚合；空分享 ID 的桶保存资源请求，启动及上传时为已知版本写入零计数桶以记录统计起点，重复启动不覆盖计数。`usage:null` 表示没有采集起点；已开始采集但次数为零表示「未观察到使用」，不表示从未使用或可以删除。`observedSince` 是采集起点，不能当作发布时间。旧数据无法补算，浏览器和边缘缓存命中无法观测；混合部署旧实例时也不是完整流量统计。

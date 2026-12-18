@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"html"
+	"io"
 	"io/fs"
 	"net/http"
 	"net/url"
@@ -253,12 +254,22 @@ func validBrandID(id string) bool {
 	return brandScheme.MatchString(id) && !reservedSchemes[id]
 }
 
-// SetBrandIcon binds one public URL to the deployment's read-only directory before serving.
+// SetBrandIcon binds one public URL to the deployment's icon directory before serving.
 func (b *Bundle) SetBrandIcon(brandID, resourceDir string) {
 	if validBrandID(brandID) && filepath.IsAbs(resourceDir) {
 		b.brandIconPath = PublicPathPrefix + "brand/" + brandID + "/icon.png"
 		b.brandIconDir = filepath.Join(resourceDir, "brand-assets")
 	}
+}
+
+func (b *Bundle) BrandIconURL() string {
+	if b.brandIconDir == "" {
+		return ""
+	}
+	if _, err := os.Stat(filepath.Join(b.brandIconDir, "icon.png")); os.IsNotExist(err) {
+		return ""
+	}
+	return b.brandIconPath
 }
 
 func (b *Bundle) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -279,7 +290,14 @@ func (b *Bundle) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
+		// Last-Modified alone cannot distinguish replacements within one second.
+		hash := sha512.New384()
+		if _, err := io.Copy(hash, io.NewSectionReader(file, 0, info.Size())); err != nil {
+			http.Error(w, "icon unavailable", http.StatusInternalServerError)
+			return
+		}
 		setAssetHeaders(w.Header(), "image/png", "no-cache")
+		w.Header().Set("ETag", `"`+base64.RawURLEncoding.EncodeToString(hash.Sum(nil))+`"`)
 		http.ServeContent(w, r, "icon.png", info.ModTime(), file)
 		return
 	}

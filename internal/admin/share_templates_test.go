@@ -1,7 +1,10 @@
 package admin
 
 import (
+	"bytes"
 	"encoding/json"
+	"image"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -73,12 +76,18 @@ func TestShareTemplateAPIAuthReadOnlyAndUnknownUsage(t *testing.T) {
 
 func TestShareTemplatePageShellAndLocalSession(t *testing.T) {
 	server, db := newAdminTestServer(t)
+	server.Config.BrandID = "sample-a"
 	server.SetShareTemplates(shareassets.NewManagedBundle(t.TempDir()))
+	server.shareTemplates.SetBrandIcon(server.Config.BrandID, t.TempDir())
 	for _, path := range []string{"/api/admin/share-templates/view", "/api/admin/share-templates/view/app.js", "/api/admin/share-templates/view/style.css"} {
 		rec := httptest.NewRecorder()
 		server.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
 		if rec.Code != 200 || !strings.Contains(rec.Header().Get("Content-Security-Policy"), "frame-ancestors 'none'") || rec.Header().Get("Cache-Control") != "no-store" {
 			t.Fatalf("shell=%d", rec.Code)
+		}
+		if strings.HasSuffix(path, "/view") && (!strings.Contains(rec.Body.String(), `id="upload-icon"`) ||
+			!strings.Contains(rec.Header().Get("Content-Security-Policy"), "img-src 'self'")) {
+			t.Fatal("missing icon upload or same-origin preview")
 		}
 	}
 	if _, _, err := db.EnsureAdminUser(t.Context(), "admin", "secret"); err != nil {
@@ -93,7 +102,32 @@ func TestShareTemplatePageShellAndLocalSession(t *testing.T) {
 	req.AddCookie(login.Result().Cookies()[0])
 	rec := httptest.NewRecorder()
 	server.ServeHTTP(rec, req)
-	if rec.Code != 200 {
+	var list struct{ BrandID, BrandIconURL string }
+	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &list) != nil || list.BrandID != server.Config.BrandID || list.BrandIconURL != "" {
 		t.Fatalf("existing cookie auth failed: %s", rec.Body.String())
 	}
+	req = iconRequest(testIconPNG(t, 256, 256))
+	req.Header.Del("Authorization")
+	req.AddCookie(login.Result().Cookies()[0])
+	rec = httptest.NewRecorder()
+	server.ServeHTTP(rec, req)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"brandIconUrl":"/assets/conversation-export/brand/sample-a/icon.png"`) {
+		t.Fatalf("icon upload with local session: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func testIconPNG(t *testing.T, width, height int) []byte {
+	t.Helper()
+	var out bytes.Buffer
+	if err := png.Encode(&out, image.NewRGBA(image.Rect(0, 0, width, height))); err != nil {
+		t.Fatal(err)
+	}
+	return out.Bytes()
+}
+
+func iconRequest(data []byte) *http.Request {
+	req := templateWriteRequest("/api/admin/share-templates/brand-icon", data)
+	req.Header.Set("Content-Type", "image/png")
+	req.Header.Set("Origin", "http://"+req.Host)
+	return req
 }

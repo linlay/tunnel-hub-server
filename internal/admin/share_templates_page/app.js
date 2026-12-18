@@ -1,6 +1,8 @@
 "use strict";
 const el = (id) => document.getElementById(id);
 const endpoint = "/api/admin/share-templates";
+const iconEndpoint = endpoint + "/brand-icon";
+let iconRevision = 0;
 let versions = [];
 let loadSequence = 0;
 let detailSequence = 0;
@@ -9,12 +11,17 @@ let uploadEnabled = false;
 let maxUploadBytes = 0;
 let writing = false;
 
-function message(text, error = false) {
-  el("message").textContent = text;
-  el("message").className = error ? "error" : "muted";
+function message(text, error = false, target = "message") {
+  el(target).textContent = text;
+  el(target).className = error ? "error" : "muted";
 }
 function showLogin() {
   loadSequence++; uploadEnabled = false; el("upload").disabled = true; el("refresh").disabled = false;
+  el("icon-file").value = "";
+  el("icon-message").textContent = "";
+  el("brand-id").textContent = "";
+  iconRevision++;
+  showBrandIcon("");
   versions = [];
   el("versions").replaceChildren();
   el("summary").textContent = "";
@@ -39,7 +46,8 @@ async function request(path, options = {}, timeout = 15000) {
   }
   if (!response.ok) {
     const messages = { 400: "模板包或请求无效。", 403: "权限或同源校验未通过。", 404: "版本不存在，请刷新。", 409: "已有版本损坏或冲突，请选择其他有效版本。", 413: "模板包超过大小限制。", 415: "请选择 ZIP 模板包。", 503: "模板存储暂不可用。" };
-    throw new Error(messages[response.status] || "操作失败（" + response.status + "）。");
+    const iconMessages = { 400: "请上传完整的 PNG，宽高各不超过 1024 像素。", 413: "图标不能超过 1 MiB。", 415: "请选择 PNG 图标。", 503: "图标保存失败，请检查 brand-assets 目录的写入权限和可用空间。" };
+    throw new Error((path === iconEndpoint && iconMessages[response.status]) || messages[response.status] || "操作失败（" + response.status + "）。");
   }
   try { return await response.json(); }
   catch (error) { throw new Error(options.headers?.["X-Template-Action"] ? "操作响应未完整收到，结果待确认，请刷新查看。" : "响应无效，请刷新重试。"); }
@@ -55,6 +63,15 @@ function cell(row, text, className) {
   return node;
 }
 function used(item) { return item.usage && (item.usage.renderCount > 0 || item.usage.resourceRequestCount > 0); }
+function showBrandIcon(url) {
+  const image = el("brand-icon"), status = el("icon-status");
+  image.hidden = true;
+  status.textContent = url ? "" : "暂未上传";
+  if (!url) { image.removeAttribute("src"); return; }
+  image.onload = () => { image.hidden = false; };
+  image.onerror = () => { status.textContent = "图标加载失败，请刷新重试。"; };
+  image.src = url;
+}
 function render() {
   const filter = el("filter").value;
   const items = versions.filter((item) => filter === "all" || (filter === "current" && item.current) ||
@@ -89,7 +106,7 @@ function render() {
   if (!items.length) { const row = document.createElement("tr"); cell(row, "没有符合筛选条件的版本。").colSpan = 10; el("versions").append(row); }
 }
 async function load() {
-  const sequence = ++loadSequence;
+  const sequence = ++loadSequence, revision = iconRevision;
   const days = el("days").value;
   el("refresh").disabled = true;
   el("detail").close(); detailSequence++;
@@ -98,6 +115,8 @@ async function load() {
     const data = await request(endpoint + "?days=" + days);
     if (sequence !== loadSequence) return;
     versions = data.items; activeDays = days;
+    el("brand-id").textContent = data.brandId;
+    if (revision === iconRevision) showBrandIcon(data.brandIconUrl);
     uploadEnabled = data.uploadEnabled; maxUploadBytes = data.maxUploadBytes;
     el("upload").disabled = writing || !uploadEnabled;
     el("upload-limit").textContent = "最大 " + Math.round(maxUploadBytes / 1024 / 1024) + " MiB；" + (uploadEnabled ? "上传后需手动启用。" : "上传不可用，请检查模板存储权限。");
@@ -149,6 +168,26 @@ el("logout").addEventListener("click", async () => {
   try { await request("/api/admin/logout", { method: "POST" }); showLogin(); message("已退出登录。"); }
   catch (error) { if (error.status === 401) showLogin(); message(error.message, true); }
   finally { el("logout").disabled = false; el("refresh").disabled = false; }
+});
+el("upload-icon").addEventListener("click", async () => {
+  const input = el("icon-file"), file = input.files[0], revision = iconRevision;
+  const notify = (text, error) => message(text, error, "icon-message");
+  if (!file || !/\.png$/i.test(file.name)) return notify("请选择 PNG 图标。", true);
+  if (file.size > 1024 * 1024) return notify("图标不能超过 1 MiB。", true);
+  input.disabled = el("upload-icon").disabled = true;
+  notify("正在上传图标…");
+  try {
+    const result = await request(iconEndpoint, { method: "POST", headers: { "X-Template-Action": "1", "Content-Type": "image/png" }, body: file });
+    if (revision !== iconRevision) return;
+    iconRevision++;
+    input.value = "";
+    showBrandIcon(result.brandIconUrl + "?v=" + Date.now());
+    notify("图标已保存。刷新支持外部图标的分享页即可查看。");
+  } catch (error) {
+    if (revision !== iconRevision) return;
+    if (error.status === 401) { showLogin(); message(error.message, true); }
+    else notify(error.message, true);
+  } finally { input.disabled = el("upload-icon").disabled = false; }
 });
 async function writeTemplate(assetSet) {
   if (writing) return;
