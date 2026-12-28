@@ -16,7 +16,7 @@
 - `hub.example.test`: 管理前端、`/api/admin`、`/api/desktop`、`/api/components` 和 `/tunnel`；不提供附件业务 API。
 - `*.m.example.test`: 普通设备 Host 打开 Desktop public mini site；`<device>-<frontendPort>.m.example.test` 的全部请求，以及普通设备 Host 的 WebSocket upgrade、`POST /api/upload` 和 `GET /api/resource` 请求进入 Relay。
 - `*-wa.example.test`: Desktop WebApp 反向代理入口，支持 HTTP 和 WebSocket，并由 `*.example.test` 单层泛域名覆盖。
-- `share.example.test`: 分享的公开只读 origin；边缘网关将 `/share/*` 和 `/assets/conversation-export/*` 转发到 Relay。前者按冻结描述返回内置对话、隔离业务预览或已支持动作，后者返回对话渲染资源。
+- `share.example.test`: 分享的公开只读 origin；边缘网关将 `/share/*` 和 `/assets/conversation-export/*` 转发到 Relay。前者提供对话快照页面、文字上下文和附件，后者返回对话渲染资源。
 
 WebApp 有两条独立链路：
 
@@ -272,7 +272,8 @@ docker logs tunnel-hub-server
 ### 数据与备份
 
 - MySQL 数据的备份与恢复使用部署环境的 MySQL 运维流程。SQLite 部署应在停止 Relay 或完成一致性快照后备份数据库文件及 WAL 状态；数据库与 `CONVERSATION_SHARE_RESOURCE_DIR` 必须属于同一备份时点，保留历史对话渲染资产。
-- MySQL 模式只在已存在的专用库中创建当前表结构，不创建数据库或账号；SQLite 模式创建配置路径对应的新文件。已有库只执行源码列出的显式迁移，通用分享仅新增独立表，保留旧对话表及访问策略；无法识别的旧结构应停止升级并保留原数据。
+- MySQL 模式只在已存在的专用库中创建当前表结构，不创建数据库或账号；SQLite 模式创建配置路径对应的新文件。已有库只执行源码列出的显式迁移。无法识别的旧结构应停止升级并保留原数据。
+- 从带通用分享 v2 的版本升级前，在确认的每个生产 Hub 库只读执行 `SELECT COUNT(*) FROM shares`。只有结果均为 0 才可下线线上 v2。结果非零或未知时，保留线上旧接口，先核实数据和调用方。本版本不创建、读取或删除已有的 `shares`、`share_resources`、`share_access` 表，不清理资源卷中的 `v2/` 目录。
 - 首次上线顺序：准备 MySQL 空库和账号或 SQLite 可写父目录 → 配置环境变量 → 停止旧 Relay → 启动新 Relay 建表 → 初始化管理员 → 验证注册、路由、分享。
 - 历史数据库文件和 Docker 卷不自动删除。数据库类型切换会看到另一套独立数据，不会同步账号、Token、设备映射或分享链接。
 
@@ -304,19 +305,9 @@ curl -X POST https://hub.example.test/api/desktop/devices/register \
   -d '{"deviceId":"mac-mini","deviceName":"Frank MacBook Pro"}'
 ```
 
-通用分享 v2 使用 `POST/GET /api/desktop/v2/shares`、`GET /api/desktop/v2/shares/limits` 和 `DELETE /api/desktop/v2/shares/{id}`，继续由管理 SSO 取得所有者，不接受 userId 或旧对话请求头。创建 multipart 第一部分为 application/json 的 `manifest`，资源部分为 `resource:<id>`；字段以 `internal/sharecontract` 为准。v2 限额中的 maxManifestBytes 复用原正文额度，资源预算、staging、提交及失败补偿与旧协议共用；每次 POST 生成独立 ID。列表只查标题、类型、创建/访问时间等元数据，不加载内容或描述 BLOB。
-
-跨端用户操作与来源业务、插件/WebApp、在线服务接入见 Desktop 仓库的 `contracts/share-shortlink.md`《分享短链使用与对接》。当前 Nginx 模板的 v2 创建路径虽然由 `/api/desktop/` 转发，却缺少旧分享上传入口的大小/请求缓冲覆盖；默认 100m 网关上限与 Hub 默认 101 MiB 总请求额度不一致，部署前需补齐并验证，不能把路由可达当作上传策略已经一致。此问题已核实但本轮未修改模板，不代表线上生效配置已复现。
-
-公开 `/share/{id}` 默认 preview，`?action=resolve` 返回最小 JSON，`?action=download&resourceId={id}` 读取本分享资源，`?action=desktop` 提供品牌分享接收链接 `<品牌scheme>://share/open?v=1&url=<编码后的公开 HTTPS 分享地址>`。选择参数重复、未知动作、资源越界或 receiver/context/version、设备和在线绑定等覆盖请求均失败；同一 ID 所有行为共用撤销状态。资源公开读取复验长度和 SHA-256，禁止重定向和任意服务器路径。当前支持内置对话、安全元数据页、显式自包含预览包及已有 WebApp 发布绑定。
-
-`service:{type:"webapp",webAppId}` 只引用现有注册 ID；创建时核实发布仍 active、设备未撤销且属于分享所有者。公开 `?action=service` 再检查同一分享撤销状态与当前绑定，303 跳转至原注册公网 Host；不把分享站当代理、不接收 upstream、不转发所有者 SSO。当前服务、离线 502、HTTP/WebSocket 与访客权限继续由原 WebApp 发布链路处理。停止发布或移除绑定返回明确不可用页并保留冻结预览。撤销分享只关闭该短链及其私有资源，原公开地址和其他分享不受影响；停止公开服务仍使用原发布操作。
-
-自包含包的 `preview.entrypoint` 必须命中本分享资源的逻辑路径且为 text/html。可信外层使用 `sandbox="allow-scripts"` 的 opaque iframe，配合 credentialless、no-referrer 和仅限本分享 preview 路径的 frame-src；外层不运行包脚本或处理包消息。`/share/{id}/preview/{path}` 每次检查描述、清单归属、撤销及文件 Hash，返回严格 CSP 和无凭据 CORS，模块/JSON/字体/图片可加载。脚本、样式、图片、字体及连接仅允许本包资源路径；禁止任意网络、嵌套 frame、Worker、表单、弹窗、顶层导航与包内下载。包资源要求浏览器 Fetch Metadata，拒绝 document/object/worker 或缺失目的地的读取，保证 SVG/XHTML 等可执行文档也不能作为顶层页面绕开外层导航限制。普通资源下载仍走 action=download；普通对话 HTML 附件沿用独立附件页和既有隔离策略。
-
-预览 CSP 使用配置的 `SHARE_PUBLIC_BASE_URL`，应通过记录返回的 canonical URL 浏览包。此方案已在 macOS Chrome 156 实测；其他平台/浏览器需按 QA 验证。手工浏览器回归夹具为 `internal/desktop/share_preview_browser_test.go`：显式设置独立临时 QA 目录、临时 TMPDIR 和 SQLite 后运行 TestSharePreviewBrowserHarness；常规测试不启动该服务。包样例只用于验证，不是新业务应用。未修改 WebClient 导出源码或已编译资源集。
-
 创建、读取和撤销对话分享：
+
+匿名 `GET /share/{id}/context` 只读有效、非一次性的 V1 对话快照，按轮返回 `{title, turns: [[{role, text}]], hasAttachments}`，不记录访问或领取会话。仅含用户提问、补充与助手正文，排除子任务、内部投递、思考、工具和附件内容。响应禁止缓存，不可用返回 404，JSON 超过 1 MiB 返回 413。
 
 Relay 保存 Desktop 上传的 `ConversationSnapshotV1` JSON 和冻结的已发布产物及当前 Chat 图片音视频，匿名访问时安全注入当前唯一分享模板。Snapshot 与附件累计分别默认 50 MiB，环境配置只接受正整数 MiB，重启生效。创建前通过同一鉴权读取 `GET /api/desktop/shares/limits` 的 `maxSnapshotBytes`、`maxResourceBytes`（字节，`no-store`）。请求体额度由两者加 1 MiB 推导，Go 上传入口执行限制，独立于通用请求额度；MySQL packet 至少 64 MiB 且容纳快照加 1 MiB。store 和历史读取不重复执行新建额度。创建请求必须提供 `multipart/form-data`、`X-Conversation-Snapshot-Version: 1`、非空 `X-Conversation-ID` 和 `X-Conversation-Share-Expiration`；该请求头支持 `once`、`3h`、`1d`、`7d`、`30d`、`permanent`，继续保留当前 main 的时效语义。multipart 中 `snapshot` part 必填，每个附件使用 `attachment:<id>` part 并与 Snapshot 声明严格匹配。Desktop 不下载模板或生成分享 HTML；本地 HTML 导出仍是独立功能。下面命令只用于服务端联调。
 
@@ -340,13 +331,9 @@ curl -X DELETE https://hub.example.test/api/desktop/shares/share_xxx \
   -H "Authorization: Bearer $OFFICIAL_SSO_JWT"
 ```
 
-旧接口创建和列表响应继续保留 id、conversationId、url、createdAt、expiresAt、lastAccessedAt、singleUse 七键，expiresAt 和 singleUse 返回真实策略。列表仅返回当前所有者的旧对话记录；到期和撤销后不可公开访问。一次性分享在首次合法 GET 中原子认领浏览器会话，同一会话可在原有 30 分钟窗口内读取页面与附件；其他浏览器不可取得，HEAD 不认领。
+创建和列表响应保留 id、conversationId、url、createdAt、expiresAt、lastAccessedAt、singleUse 七键，expiresAt 和 singleUse 返回真实策略。列表仅返回当前所有者的对话分享记录；到期和撤销后不可公开访问。一次性分享在首次合法 GET 中原子认领浏览器会话，同一会话可在原有 30 分钟窗口内读取页面与附件；其他浏览器不可取得，HEAD 不认领。
 
-通用分享保存在独立的 `shares`、`share_resources`、`share_access` 表；包含对话在内的所有 v2 创建都只写入这组表。旧对话继续使用原有四张表，保留 expires_at、single_use、CHECK、非空 conversation_id 及 claims。v2 列表实时投影新旧有效记录的元数据，不复制正文，不双写或同步；通过 v2 撤销旧记录时仍更新旧表。旧公开 URL 保留原读取和访问策略，通用分享持续有效直到所有者撤销。
-
-新旧接口共用发布、上传校验、文件提交和失败补偿流程。旧资源仍位于 `CONVERSATION_SHARE_RESOURCE_DIR/shares/`，通用资源通过同一个文件实现保存到 `CONVERSATION_SHARE_RESOURCE_DIR/v2/shares/`；暂存和清理同样分开，无需新增环境变量。撤销先落库，再删除对应目录，失败保留资源元数据以便重试。
-
-MySQL 启动只幂等新增通用分享表，不改变旧表、不批量撤销记录。开发环境可在相同数据库和资源卷上切回当前 main 或使用同一基础结构的功能分支；旧 Hub 继续支持旧分享，新通用分享暂不可用，数据保留，切回本分支后恢复。无需执行删除新表的降级 SQL。`TestShareExtensionPreservesMainWritesClaimsAndResources` 使用隔离数据库覆盖旧结构初始化、领取状态保留、旧代码继续读写及资源目录隔离。
+对话分享保存在 `conversation_shares`、`conversation_share_resources`、`conversation_share_access` 和 `conversation_share_claims`。附件先写入资源根目录下的 `.staging/`，校验后提交到 `shares/{id}/resources/`。写库失败会删除本次提交的目录。预览与下载校验长度和 SHA-256。撤销先落库，再删除对应目录，失败保留资源元数据供每小时的清理任务重试。
 
 已经运行过旧版破坏性迁移的数据库不属于上述增量升级路径：被删除的时效和领取数据无法由默认值还原，须在隔离副本中恢复匹配的数据库与资源备份后验证。启动结构检查会拒绝缺少旧字段的数据库，不会自动补列或重新公开退役记录。
 
@@ -374,13 +361,13 @@ MySQL 启动只幂等新增通用分享表，不改变旧表、不批量撤销�
 - `POST /api/admin/share-templates/brand-icon` 使用 `Content-Type: image/png`，请求体为原始 PNG，最大 1 MiB，宽高各不超过 1024 像素。服务端固定使用当前品牌和存储路径，不接收查询参数。成功返回 200 和 `brandIconUrl`，不改变当前模板。
 - `POST /api/admin/share-templates/upload`：`Content-Type: application/zip`，原始 ZIP body，最大 64 MiB；返回 assetSet/alreadyExists，不启用。
 - `POST /api/admin/share-templates/{assetSet}/activate` 启用有效完整包，返回 `currentAssetSet`。上述三种写请求均要求 `X-Template-Action: 1`，有 Origin 时必须可信同源，转发头不能放开校验。页面上传超时或断连时先刷新确认结果，不自动重试。
-- `GET /api/admin/share-templates/{assetSet}/shares?days=7|30`：返回区间内实际渲染过该版本的最近 100 条分享 ID、标题、渲染次数和最近渲染时间，包含已失效分享。只读元数据，不读取 snapshot/description BLOB，也不打开或领取一次性分享。
+- `GET /api/admin/share-templates/{assetSet}/shares?days=7|30`：返回区间内实际渲染过该版本的最近 100 条分享 ID、标题、渲染次数和最近渲染时间，包含已失效分享。从统计表直接汇总，标题沿用“历史对话分享”，不读取快照，不打开或领取一次性分享。
 
 唯一新增的 `share_template_usage_daily` 表按版本、UTC 日期与分享 ID 聚合；空分享 ID 的桶保存资源请求，启动及上传时为已知版本写入零计数桶以记录统计起点，重复启动不覆盖计数。`usage:null` 表示没有采集起点；已开始采集但次数为零表示「未观察到使用」，不表示从未使用或可以删除。`observedSince` 是采集起点，不能当作发布时间。旧数据无法补算，浏览器和边缘缓存命中无法观测；混合部署旧实例时也不是完整流量统计。
 
 管理列表复用 `observedSince` 倒序排列，让最近上传并开始采集的版本优先显示；未知时间置后，相同时间保留原顺序。旧资源的统一初始化时间仍是统计起点，不代表历史上传时间。
 
-只有成功写出完整页面的 GET 记录渲染；HEAD、失败、resolve、通用元数据和包预览不记入对话模板渲染。通过原资源路径验证且响应 200／206／304 的 GET 记录对应资源版本，HEAD、404、无效 Range 和写出失败不计数；模板下载入口本身不计数。采集沿用现有数据库，写入设置 250 ms 超时，失败记日志但不改变公开响应。没有新增队列、清理任务或逐分享版本绑定；统计使用本次实际渲染的模板版本，安全响应头、过期／撤销／一次性领取规则与永久分享的历史资源保留要求不变。
+只有成功写出完整页面的 GET 记录渲染；HEAD、失败响应、文字上下文和附件预览不计入页面渲染。通过原资源路径验证且响应 200／206／304 的 GET 记录对应资源版本，HEAD、404、无效 Range 和写出失败不计数；模板下载入口本身不计数。采集沿用现有数据库，写入设置 250 ms 超时，失败记日志但不改变公开响应。没有新增队列、清理任务或逐分享版本绑定；统计使用本次实际渲染的模板版本，安全响应头、过期／撤销／一次性领取规则与永久分享的历史资源保留要求不变。
 
 Snapshot V1 兼容新增可选 `attachmentIds`、HTML `mediaRefs` 和 `omittedResources`，上传入口验证成功/省略身份及所有关联。资源以规范的当前 Chat 相对引用登记；不接受跨 Chat、内部目录或路径别名。媒体预览与下载继续通过同一分享鉴权和 `ServeContent` 支持 GET/HEAD/Range；SVG 仅在图片上下文使用，下载保持原字节和 attachment 响应。
 
@@ -388,7 +375,7 @@ Snapshot V1 兼容新增可选 `attachmentIds`、HTML `mediaRefs` 和 `omittedRe
 
 HTML 的普通 preview 请求重定向到独立附件页；`?embed=1&assetSet=<父页面版本>` 返回指定资源集内带 SRI/匿名 CORS 的 bootstrap，启用其他模板或重启后仍使用原版本。指定版本不可用时返回 503，不回退到 current；参数非法返回 400。旧运行时的 `?embed=1` 固定使用内置兼容 bootstrap，不跟随当前模板切换；现存历史集合的 bootstrap 字节一致，由回归测试约束，维护内置包时须保留这项兼容性。网络 iframe 保持 opaque origin，只允许脚本；父页从已授权下载接口读取 HTML 与显式媒体映射，经文档绑定 MessagePort 交付一次。guest 创建 Blob 媒体并执行原 HTML；HTTP CSP 拒绝 connect/frame/worker/object/form/base，仅允许约定的内联及 HTTPS 静态依赖。附件原文自带的第三方 HTTPS 依赖不属于模板资源集。已删除服务端 HTML 清洗旧路径，不提供任意 URL RPC、资源代理或 Cookie 放宽。父页 CSP 的图片和媒体只增加 self。
 
-正文 HTML 代码块使用 `GET/HEAD /share/{shareId}/html-preview?assetSet=<父页面版本>`。该入口只返回指定版本的受信任 bootstrap 壳，不接收、解析或存储正文。只允许有效的对话分享，旧分享沿用撤销、到期和已有一次性领取会话检查，不领取、不续期、不签发 Cookie；版本缺失返回 503，不回退 current。正文通过文档绑定 MessagePort 一次交付，DOMPurify 清理预览副本；HTTP CSP 只允许该版本 bootstrap 脚本、内联样式及必要的 data/blob 媒体，禁止内容脚本、任意外部资源、嵌套页面、表单、顶层导航和宿主能力。此入口不修改父页 CSP，也不复用业务包的 `/preview/` 路由。先部署此接口，再由管理员上传并启用新版对话模板；历史资源和快照保持原样。
+正文 HTML 代码块使用 `GET/HEAD /share/{shareId}/html-preview?assetSet=<父页面版本>`。该入口只返回指定版本的受信任 bootstrap 壳，不接收、解析或存储正文。只允许有效的对话分享，检查撤销、到期和已有的一次性领取会话，不领取、不续期、不签发 Cookie；版本缺失返回 503，不回退 current。正文通过文档绑定 MessagePort 一次交付，DOMPurify 清理预览副本；HTTP CSP 只允许该版本 bootstrap 脚本、内联样式及必要的 data/blob 媒体，禁止内容脚本、任意外部资源、嵌套页面、表单、顶层导航和宿主能力。此入口不修改父页 CSP。先部署此接口，再由管理员上传并启用新版对话模板；历史资源和快照保持原样。
 
 本次改造的实现、检查结果、浏览器证据和待完成的发布门禁见[执行记录](docs/conversation-share-rendering/08-execution-record.md)。
 
@@ -405,7 +392,7 @@ curl -X PUT https://hub.example.test/api/desktop/devices/mac-mini/webapps/notes 
   -d '{"targetUrl":"http://127.0.0.1:5173","active":true,"renew":true}'
 ```
 
-主动发布使用 `renew: true`。Hub 从发布成功起开放一小时，返回原公网地址和 `expiresAt`。省略 `renew` 时，已启用且未到期的发布只同步目标地址。取消发布使用 `active: false`。同一路径的已鉴权 `GET` 查询当前所有者仍有效的发布，`webAppId` 供分享绑定使用。
+主动发布使用 `renew: true`。Hub 从发布成功起开放一小时，返回原公网地址和 `expiresAt`。省略 `renew` 时，已启用且未到期的发布只同步目标地址。取消发布使用 `active: false`。同一路径的已鉴权 `GET` 查询当前所有者仍有效的发布，返回已有的 `webAppId`。
 
 到期后公网入口返回 404，已接入的转发流按接入时的截止时间关闭。升级顺序为 Hub、Desktop。旧发布保留原地址，使用新版 Desktop 重新发布后恢复访问。
 

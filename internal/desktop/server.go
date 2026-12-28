@@ -10,14 +10,12 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
-	"path/filepath"
 	"strings"
 	"time"
 
 	"example.invalid/tunnel-hub-server/internal/auth"
 	"example.invalid/tunnel-hub-server/internal/config"
 	"example.invalid/tunnel-hub-server/internal/proxy"
-	"example.invalid/tunnel-hub-server/internal/sharecontract"
 	"example.invalid/tunnel-hub-server/internal/sharefiles"
 	"example.invalid/tunnel-hub-server/internal/store"
 	"example.invalid/tunnel-hub-server/internal/tunnel"
@@ -40,7 +38,6 @@ type Server struct {
 	recordConversationShareRender func(context.Context, string, string)
 	conversationShareRenderer     conversationShareRenderer
 	conversationShareResources    *sharefiles.Store
-	shareResources                *sharefiles.Store
 }
 
 type conversationShareRenderer interface {
@@ -66,14 +63,10 @@ func NewServer(db *store.DB, cfg config.RelayConfig, logger *slog.Logger, ssoJWT
 	if ssoJWT == nil {
 		return nil, errors.New("SSO JWT verifier is required")
 	}
-	var resources, genericResources *sharefiles.Store
+	var resources *sharefiles.Store
 	if strings.TrimSpace(cfg.ConversationShareResourceDir) != "" {
 		var err error
 		resources, err = sharefiles.New(cfg.ConversationShareResourceDir)
-		if err != nil {
-			return nil, err
-		}
-		genericResources, err = sharefiles.New(filepath.Join(cfg.ConversationShareResourceDir, "v2"))
 		if err != nil {
 			return nil, err
 		}
@@ -86,26 +79,27 @@ func NewServer(db *store.DB, cfg config.RelayConfig, logger *slog.Logger, ssoJWT
 		now:                           time.Now,
 		recordConversationShareAccess: db.RecordConversationShareAccess,
 		conversationShareResources:    resources,
-		shareResources:                genericResources,
 	}, nil
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(r.URL.Path, publicConversationSharePagePath) {
+		parts := strings.SplitN(strings.TrimPrefix(r.URL.Path, publicConversationSharePagePath), "/", 3)
+		if len(parts) == 2 && parts[1] == "context" {
+			s.handleConversationShareContext(w, r)
+			return
+		}
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			w.Header().Set("Allow", "GET, HEAD")
 			writePublicConversationShareError(w, http.StatusMethodNotAllowed)
 			return
 		}
-		parts := strings.SplitN(strings.TrimPrefix(r.URL.Path, publicConversationSharePagePath), "/", 3)
 		if len(parts) == 2 && parts[1] == "html-preview" {
 			s.handleConversationHTMLPreview(w, r)
-		} else if len(parts) > 1 && parts[1] == "preview" {
-			s.handleSharePreviewResource(w, r)
 		} else if len(parts) > 1 && parts[1] == "attachments" {
 			s.handleGetPublicConversationShareAttachment(w, r)
 		} else {
-			s.handlePublicShare(w, r)
+			s.handleGetPublicConversationSharePage(w, r)
 		}
 		return
 	}
@@ -114,8 +108,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
-	case r.URL.Path == sharecontract.ManagementPath || strings.HasPrefix(r.URL.Path, sharecontract.ManagementPath+"/"):
-		s.handleShares(w, r)
 	case r.URL.Path == "/api/desktop/account-devices":
 		s.handleAccountDevices(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/desktop/account-devices/"):

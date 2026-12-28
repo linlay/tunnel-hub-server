@@ -26,9 +26,9 @@ var catalog = []auditCase{
 	{"A01", "attachment", "上传转给目标 Desktop，Desktop 可凭临时 ticket 拉取原始字节", "internal/proxy/upload_test.go", "TestRelayUploadForwardsToDesktopAndServesPull"},
 	{"A02", "attachment", "Desktop 回推资源后，客户端收到原始字节和对应的 SHA-256", "internal/proxy/resource_test.go", "TestRelayResourceRequestsDesktopAndReturnsPushedFile"},
 	{"A03", "attachment", "回推校验 ticket 和文件大小，支持省略文件名请求头", "internal/proxy/resource_test.go", "TestRelayPushValidatesTicketExpiryAndSizeWithoutFileNameHeader"},
-	{"S01", "share", "通用和旧版分享分别保存，并保留各自的公开与管理契约", "internal/desktop/shares_test.go", "TestShareV2AndLegacyUseSeparateStorageAndSharedPublishing"},
+	{"S01", "share", "对话分享可以创建、列出和公开读取，到期或撤销后不可访问", "internal/desktop/conversation_shares_test.go", "TestConversationShareAPICreateReadExpireAndRevoke"},
 	{"S02", "share", "一次性分享只允许第一个浏览器会话领取", "internal/desktop/conversation_shares_test.go", "TestConversationShareSingleUseGETClaimsOneBrowserSession"},
-	{"S03", "share", "通用分享的资源校验内容完整性，且只属于对应的分享", "internal/desktop/shares_test.go", "TestShareV2ResourcesFreezeIntegrityAndBelongToOneShare"},
+	{"S03", "share", "永久分享的附件可预览和下载，校验内容完整性，撤销后拒绝访问并清理文件", "internal/desktop/conversation_share_upload_test.go", "TestConversationSharePermanentReadsFrozenAttachmentUntilRevoked"},
 }
 
 func selectCases(filter string) ([]auditCase, error) {

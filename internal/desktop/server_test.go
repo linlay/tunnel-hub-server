@@ -277,6 +277,23 @@ func TestRegisterDesktopWebAppCreatesWARoute(t *testing.T) {
 	if joined.Route.TargetURL != "http://127.0.0.1:5173" || joined.Route.TokenID != "" {
 		t.Fatalf("unexpected webapp route: %+v", joined.Route)
 	}
+	const path = "/api/desktop/devices/mac-mini/webapps/notes"
+	read := accountAPI(t, server, "GET", path, defaultDesktopJWT, "")
+	if read.Code != 200 || decodeWebAppResponse(t, read.Body).WebAppID != joined.WebApp.ID {
+		t.Fatal("owner cannot read published WebApp", read.Code)
+	}
+	foreign := signTestSSOJWT(t, defaultDesktopPrivateKey, testSSOJWTClaims{Issuer: server.Config.SSOJWTIssuer, Audience: server.Config.SSOJWTAudience, UserID: "foreign", Scope: "tunnel", Expires: time.Now().Add(time.Hour)})
+	for token, status := range map[string]int{"": 401, foreign: 404} {
+		if out := accountAPI(t, server, "GET", path, token, ""); out.Code != status {
+			t.Fatal("foreign lookup accepted", out.Code)
+		}
+	}
+	if disabled := performRegisterWebApp(t, server, "mac-mini", "notes", `{"targetUrl":"http://127.0.0.1:5173","active":false}`, defaultDesktopJWT); disabled.Code != 200 {
+		t.Fatal("disable", disabled.Code)
+	}
+	if out := accountAPI(t, server, "GET", path, defaultDesktopJWT, ""); out.Code != 404 {
+		t.Fatal("read activated publication", out.Code)
+	}
 }
 
 func TestRegisterDesktopWebAppRequiresTargetURL(t *testing.T) {

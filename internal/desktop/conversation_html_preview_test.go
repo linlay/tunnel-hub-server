@@ -23,11 +23,7 @@ func TestInlineHTMLPreviewAccessAndPolicy(t *testing.T) {
 	server.now = func() time.Time { return now }
 	ctx := context.Background()
 	expires := now.Add(time.Hour)
-	legacy, err := db.CreateConversationShare(ctx, "owner", "chat", 1, []byte(validConversationSnapshot), now, &expires, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	generic, err := db.CreateShareWithResources(ctx, store.ConversationShare{ID: "share_inline_html", OwnerUserID: "owner", Kind: "conversation", Title: "HTML", SnapshotVersion: 1, SnapshotJSON: []byte(validConversationSnapshot), CreatedAt: now}, nil)
+	share, err := db.CreateConversationShare(ctx, "owner", "chat", 1, []byte(validConversationSnapshot), now, &expires, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,60 +31,40 @@ func TestInlineHTMLPreviewAccessAndPolicy(t *testing.T) {
 		return performConversationShareRequest(server, method, "/share/"+id+"/html-preview"+query, nil, "")
 	}
 	query := "?assetSet=" + bundle.CurrentAssetSet()
-	for _, id := range []string{legacy.ID, generic.ID} {
-		response := request(http.MethodGet, id, query)
-		if response.Code != http.StatusOK {
-			t.Fatalf("%s: %d %s", id, response.Code, response.Body.String())
-		}
-		csp := response.Header().Get("Content-Security-Policy")
-		script := "script-src https://share.example.test/assets/conversation-export/" + bundle.CurrentAssetSet() + "/html-preview-bootstrap.js;"
-		for _, part := range []string{script, "connect-src 'none'", "frame-src 'none'", "sandbox allow-scripts", "base-uri 'none'", "form-action 'none'"} {
-			if !strings.Contains(csp, part) {
-				t.Fatalf("missing %q: %s", part, csp)
-			}
-		}
-		if strings.Contains(csp, "allow-same-origin") || strings.Contains(csp, "script-src 'unsafe-inline'") || strings.Contains(response.Body.String(), "发布计划") {
-			t.Fatal("shell exposes content or permissions")
-		}
-		if response.Header().Get("Set-Cookie") != "" {
-			t.Fatal("preview sets a claim cookie")
-		}
-		head := request(http.MethodHead, id, query)
-		if head.Code != http.StatusOK || head.Body.Len() != 0 || head.Header().Get("Content-Length") != response.Header().Get("Content-Length") {
-			t.Fatal("invalid HEAD response")
+	response := request(http.MethodGet, share.ID, query)
+	if response.Code != http.StatusOK {
+		t.Fatalf("%s: %d %s", share.ID, response.Code, response.Body.String())
+	}
+	csp := response.Header().Get("Content-Security-Policy")
+	script := "script-src https://share.example.test/assets/conversation-export/" + bundle.CurrentAssetSet() + "/html-preview-bootstrap.js;"
+	for _, part := range []string{script, "connect-src 'none'", "frame-src 'none'", "sandbox allow-scripts", "base-uri 'none'", "form-action 'none'"} {
+		if !strings.Contains(csp, part) {
+			t.Fatalf("missing %q: %s", part, csp)
 		}
 	}
+	if strings.Contains(csp, "allow-same-origin") || strings.Contains(csp, "script-src 'unsafe-inline'") || strings.Contains(response.Body.String(), "发布计划") {
+		t.Fatal("shell exposes content or permissions")
+	}
+	if response.Header().Get("Set-Cookie") != "" {
+		t.Fatal("preview sets a claim cookie")
+	}
+	head := request(http.MethodHead, share.ID, query)
+	if head.Code != http.StatusOK || head.Body.Len() != 0 || head.Header().Get("Content-Length") != response.Header().Get("Content-Length") {
+		t.Fatal("invalid HEAD response")
+	}
 	for _, query := range []string{"", "?assetSet=dev", "?assetSet=" + bundle.CurrentAssetSet() + "&html=bad", "?assetSet=" + bundle.CurrentAssetSet() + "&assetSet=" + bundle.CurrentAssetSet()} {
-		if got := request(http.MethodGet, legacy.ID, query); got.Code != http.StatusBadRequest {
+		if got := request(http.MethodGet, share.ID, query); got.Code != http.StatusBadRequest {
 			t.Fatalf("query %q: %d", query, got.Code)
 		}
 	}
-	if got := request(http.MethodGet, legacy.ID, "?assetSet="+strings.Repeat("a", 64)); got.Code != http.StatusServiceUnavailable {
+	if got := request(http.MethodGet, share.ID, "?assetSet="+strings.Repeat("a", 64)); got.Code != http.StatusServiceUnavailable {
 		t.Fatalf("unknown asset set: %d", got.Code)
 	}
-	if got := request(http.MethodPost, legacy.ID, query); got.Code != http.StatusMethodNotAllowed {
+	if got := request(http.MethodPost, share.ID, query); got.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("POST: %d", got.Code)
 	}
-	if err := db.RevokeShare(ctx, generic.ID, "owner", now); err != nil {
-		t.Fatal(err)
-	}
-	if got := request(http.MethodGet, generic.ID, query); got.Code != http.StatusNotFound {
-		t.Fatalf("revoked: %d", got.Code)
-	}
-	for _, invalid := range []struct {
-		id, kind string
-		version  int
-	}{{"share_inline_package", "package", 1}, {"share_inline_version", "conversation", 2}} {
-		_, err := db.CreateShareWithResources(ctx, store.ConversationShare{ID: invalid.id, OwnerUserID: "owner", Kind: invalid.kind, Title: "Invalid", SnapshotVersion: invalid.version, SnapshotJSON: []byte(validConversationSnapshot), CreatedAt: now}, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := request(http.MethodGet, invalid.id, query); got.Code != http.StatusNotFound {
-			t.Fatalf("invalid share %s: %d", invalid.id, got.Code)
-		}
-	}
 	now = expires
-	if got := request(http.MethodGet, legacy.ID, query); got.Code != http.StatusNotFound {
+	if got := request(http.MethodGet, share.ID, query); got.Code != http.StatusNotFound {
 		t.Fatalf("expired: %d", got.Code)
 	}
 }
@@ -145,6 +121,6 @@ func TestInlineHTMLPreviewCannotClaimSingleUseShare(t *testing.T) {
 		t.Fatal(err)
 	}
 	if request(cookie).Code != http.StatusNotFound {
-		t.Fatal("revoked legacy share accepted")
+		t.Fatal("revoked share accepted")
 	}
 }

@@ -66,9 +66,6 @@ func (db *DB) verifyShareTables(ctx context.Context) error {
 	for _, query := range []string{
 		`SELECT id,owner_user_id,conversation_id,snapshot_version,snapshot_json,created_at,expires_at,revoked_at,single_use FROM conversation_shares WHERE 1=0`,
 		`SELECT share_id,token_hash,expires_at FROM conversation_share_claims WHERE 1=0`,
-		`SELECT id,owner_user_id,conversation_id,kind,title,description_json,snapshot_version,snapshot_json,created_at,revoked_at FROM shares WHERE 1=0`,
-		`SELECT share_id,resource_id,name,mime_type,size_bytes,sha256,logical_path FROM share_resources WHERE 1=0`,
-		`SELECT share_id,last_accessed_at FROM share_access WHERE 1=0`,
 	} {
 		rows, err := db.sql.QueryContext(ctx, query)
 		if err != nil {

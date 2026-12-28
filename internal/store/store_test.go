@@ -77,10 +77,6 @@ func TestDesktopWebAppRouteUsesDeviceJoinWithoutToken(t *testing.T) {
 	if joined.Device.DeviceKey != device.Device.DeviceKey || joined.Route.ID != created.Route.ID {
 		t.Fatalf("joined route = %+v", joined)
 	}
-	byID, err := db.GetActiveDesktopWebAppRouteByID(t.Context(), created.WebApp.ID)
-	if err != nil || byID.Device.OwnerUserID != "user-1" || byID.Route.ID != created.Route.ID {
-		t.Fatal("binding lookup lost ownership", err)
-	}
 	owned, err := db.GetActiveOwnedDesktopWebAppRoute(t.Context(), "user-1", "mac-lan", "notes")
 	if err != nil || owned.WebApp.ID != created.WebApp.ID {
 		t.Fatal("publication read changed identity", err)
@@ -99,8 +95,8 @@ func TestDesktopWebAppRouteUsesDeviceJoinWithoutToken(t *testing.T) {
 	if _, err := db.GetActiveDesktopWebAppRouteByHost(t.Context(), created.WebApp.PublicHost); err != ErrNotFound {
 		t.Fatal("expired host remained available", err)
 	}
-	if _, err := db.GetActiveDesktopWebAppRouteByID(t.Context(), created.WebApp.ID); err != ErrNotFound {
-		t.Fatal("expired share binding remained available", err)
+	if _, err := db.GetActiveOwnedDesktopWebAppRoute(t.Context(), "user-1", "mac-lan", "notes"); err != ErrNotFound {
+		t.Fatal("expired publication remained available", err)
 	}
 	if _, err := db.RegisterDesktopWebApp(t.Context(), input); err != ErrDesktopWebAppUnavailable {
 		t.Fatal("background sync restored an expired publication", err)
@@ -121,7 +117,7 @@ func TestDesktopWebAppRouteUsesDeviceJoinWithoutToken(t *testing.T) {
 	if _, err := db.sql.ExecContext(t.Context(), `DELETE FROM desktop_webapps WHERE id=?`, created.WebApp.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.GetActiveDesktopWebAppRouteByID(t.Context(), created.WebApp.ID); err != ErrNotFound {
+	if _, err := db.GetActiveOwnedDesktopWebAppRoute(t.Context(), "user-1", "mac-lan", "notes"); err != ErrNotFound {
 		t.Fatal("removed publication remained readable", err)
 	}
 }

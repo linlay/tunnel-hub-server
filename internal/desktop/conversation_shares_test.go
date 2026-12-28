@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"example.invalid/tunnel-hub-server/internal/config"
+	"example.invalid/tunnel-hub-server/internal/store"
 )
 
 const maxConversationSnapshotBytes = 1024
@@ -252,6 +253,16 @@ func TestConversationShareAPIExpirationOptions(t *testing.T) {
 		var result conversationShareRecordResponse
 		if err := json.Unmarshal(created.Body.Bytes(), &result); err != nil {
 			t.Fatalf("decode response: %v", err)
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(created.Body.Bytes(), &fields); err != nil || len(fields) != 7 ||
+			string(fields["expiresAt"]) != "null" || string(fields["singleUse"]) != "false" {
+			t.Fatalf("unexpected share fields: %s", created.Body.String())
+		}
+		for _, key := range []string{"id", "conversationId", "url", "createdAt", "lastAccessedAt"} {
+			if fields[key] == nil {
+				t.Fatalf("missing share field %s", key)
+			}
 		}
 		if result.ExpiresAt != nil {
 			t.Fatalf("permanent expiresAt=%v", result.ExpiresAt)
@@ -752,4 +763,73 @@ func assertConversationShareList(
 
 func (*capturingConversationShareRenderer) RenderHTMLPreview(_, _ string) ([]byte, error) {
 	return []byte(`<script src="/html-preview-bootstrap.js"></script>`), nil
+}
+
+func TestTemplateUsageRecordsOnlyRenderedConversationPages(t *testing.T) {
+	cfg := desktopTestConfig(t)
+	cfg.SharePublicBaseURL = "https://share.example.test"
+	server, _ := newDesktopTestServerWithConfig(t, cfg)
+	var recorded []string
+	server.SetConversationShareRenderObserver(func(_ context.Context, version, id string) {
+		if version != "fixture-version" {
+			t.Error("wrong version", version)
+		}
+		recorded = append(recorded, id)
+	})
+	created := performConversationShareRequestWithExpiration(server, "permanent", []byte(validConversationSnapshot))
+	var share conversationShareRecordResponse
+	if err := json.Unmarshal(created.Body.Bytes(), &share); err != nil || created.Code != 201 {
+		t.Fatalf("share=%s", created.Body.String())
+	}
+	path := "/share/" + share.ID
+	if head := performConversationShareRequest(server, "HEAD", path, nil, ""); head.Code != 200 {
+		t.Fatal("HEAD", head.Code)
+	}
+	if context := performConversationShareRequest(server, "GET", path+"/context", nil, ""); context.Code != 200 || len(recorded) != 0 {
+		t.Fatal("HEAD or context counted as rendering", context.Code, recorded)
+	}
+	if page := performConversationShareRequest(server, "GET", path, nil, ""); page.Code != 200 || len(recorded) != 1 || recorded[0] != share.ID {
+		t.Fatal("render usage", page.Code, recorded)
+	}
+	server.SetConversationShareRenderer(&failedUsageRenderer{})
+	if failed := performConversationShareRequest(server, "GET", path, nil, ""); failed.Code != 500 || len(recorded) != 1 {
+		t.Fatal("failed response counted", failed.Code, recorded)
+	}
+	if revoked := performConversationShareRequest(server, "DELETE", conversationSharesPath+"/"+share.ID, nil, defaultDesktopJWT); revoked.Code != 204 {
+		t.Fatal("revoke", revoked.Code)
+	}
+	if page := performConversationShareRequest(server, "GET", path, nil, ""); page.Code != 404 || len(recorded) != 1 {
+		t.Fatal("revoked response counted", page.Code, recorded)
+	}
+}
+
+type failedUsageRenderer struct {
+	capturingConversationShareRenderer
+}
+
+func (*failedUsageRenderer) RenderVersion([]byte, string, string, string, string, bool) ([]byte, string, error) {
+	return nil, "", errors.New("render failed")
+}
+
+type switchingUsageRenderer struct {
+	testConversationShareRenderer
+	current string
+}
+
+func (r *switchingUsageRenderer) RenderVersion(_ []byte, _, _, _, _ string, _ bool) ([]byte, string, error) {
+	fixed := r.current
+	r.current = "B"
+	return []byte("rendered " + fixed), fixed, nil
+}
+
+func TestUsageUsesRenderedVersionAfterCurrentChanges(t *testing.T) {
+	renderer := &switchingUsageRenderer{current: "A"}
+	server := &Server{conversationShareRenderer: renderer}
+	var observed string
+	server.SetConversationShareRenderObserver(func(_ context.Context, version, id string) { observed = version })
+	w := httptest.NewRecorder()
+	server.writeConversationSharePage(w, httptest.NewRequest("GET", "/share/example", nil), store.ConversationShare{ID: "example"})
+	if w.Code != 200 || w.Body.String() != "rendered A" || observed != "A" || renderer.current != "B" {
+		t.Fatal(w.Code, w.Body.String(), observed)
+	}
 }

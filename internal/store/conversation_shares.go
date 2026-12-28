@@ -24,9 +24,6 @@ type ConversationShare struct {
 	ConversationID  string
 	SnapshotVersion int
 	SnapshotJSON    []byte
-	Kind            string
-	Title           string
-	DescriptionJSON []byte
 	CreatedAt       time.Time
 	ExpiresAt       *time.Time
 	LastAccessedAt  *time.Time
@@ -40,7 +37,6 @@ type ConversationShareResource struct {
 	MIMEType string
 	Size     int64
 	SHA256   string
-	Path     string
 }
 
 var conversationShareResourceID = regexp.MustCompile(`^[a-f0-9]{24}$`)
@@ -93,13 +89,15 @@ func (db *DB) CreateConversationShareWithResources(
 	if len(snapshotJSON) == 0 {
 		return ConversationShare{}, errors.New("conversation snapshot is required")
 	}
-	if err := validateShareResources(resources); err != nil {
-		return ConversationShare{}, err
-	}
+	seen := make(map[string]bool)
 	for _, resource := range resources {
-		if resource.Path != "" {
-			return ConversationShare{}, errors.New("conversation resources do not accept package paths")
+		if !conversationShareResourceID.MatchString(resource.ID) || seen[resource.ID] || resource.Name == "" ||
+			len(resource.Name) > 255 || strings.ContainsAny(resource.Name, "/\\") || strings.ContainsFunc(resource.Name, unicode.IsControl) ||
+			!conversationShareResourceMIME.MatchString(resource.MIMEType) || resource.MIMEType != strings.ToLower(resource.MIMEType) || len(resource.MIMEType) > 100 ||
+			resource.Size < 0 || resource.Size > (1<<53)-1 || !conversationShareResourceHash.MatchString(resource.SHA256) {
+			return ConversationShare{}, errors.New("invalid share resource")
 		}
+		seen[resource.ID] = true
 	}
 	if expiresAt != nil && !expiresAt.After(createdAt) {
 		return ConversationShare{}, errors.New("expiration must be after creation")
@@ -253,6 +251,17 @@ func (db *DB) AccessPublicConversationShare(ctx context.Context, id string, now 
 		return ConversationShare{}, false, err
 	}
 	return share, false, nil
+}
+
+func (db *DB) ReadPublicConversationShareSnapshot(ctx context.Context, id string, now time.Time) ([]byte, error) {
+	var snapshot []byte
+	err := db.sql.QueryRowContext(ctx, `SELECT snapshot_json FROM conversation_shares
+		WHERE id = ? AND snapshot_version = 1 AND revoked_at IS NULL AND single_use = 0
+		AND (expires_at IS NULL OR expires_at > ?)`, id, databaseTime(now)).Scan(&snapshot)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return snapshot, err
 }
 
 func (db *DB) PeekPublicConversationShare(ctx context.Context, id string, now time.Time) (ConversationShare, error) {

@@ -47,21 +47,8 @@ func (s *Server) handleGetPublicConversationShareAttachment(w http.ResponseWrite
 }
 
 func (s *Server) serveShareResource(w http.ResponseWriter, r *http.Request, shareID, resourceID string, preview bool) {
-	files := s.shareResources
-	recordAccess := s.DB.RecordShareAccess
-	generic, err := s.DB.DescribePublicShare(r.Context(), shareID)
-	var resource store.ConversationShareResource
-	if errors.Is(err, store.ErrNotFound) {
-		resource, err = s.DB.ReadPublicConversationShareResource(r.Context(), shareID, resourceID, s.now().UTC(), conversationShareSessionHash(r, shareID))
-		files = s.conversationShareResources
-		recordAccess = s.DB.RecordConversationShareAccess
-	} else if err == nil {
-		if strings.Contains(r.URL.Path, "/attachments/") && (generic.Kind != "conversation" || generic.SnapshotVersion != store.ConversationSnapshotVersion) {
-			writePublicConversationShareAttachmentError(w, http.StatusNotFound)
-			return
-		}
-		resource, err = s.DB.ReadPublicShareResource(r.Context(), shareID, resourceID)
-	}
+	files := s.conversationShareResources
+	resource, err := s.DB.ReadPublicConversationShareResource(r.Context(), shareID, resourceID, s.now().UTC(), conversationShareSessionHash(r, shareID))
 	if err != nil {
 		if !errors.Is(err, store.ErrNotFound) {
 			s.Logger.Error("read conversation share attachment", "error", err)
@@ -109,7 +96,7 @@ func (s *Server) serveShareResource(w http.ResponseWriter, r *http.Request, shar
 		header.Set("Content-Length", strconv.Itoa(len(body)))
 		w.WriteHeader(http.StatusOK)
 		if r.Method == http.MethodGet {
-			if err := recordAccess(r.Context(), shareID, s.now().UTC()); err != nil {
+			if err := s.DB.RecordConversationShareAccess(r.Context(), shareID, s.now().UTC()); err != nil {
 				s.Logger.Error("record share access", "shareId", shareID, "error", err)
 			}
 			_, _ = w.Write(body)
@@ -129,7 +116,7 @@ func (s *Server) serveShareResource(w http.ResponseWriter, r *http.Request, shar
 	}
 	header.Set("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": resource.Name}))
 	if r.Method == http.MethodGet {
-		if err := recordAccess(r.Context(), shareID, s.now().UTC()); err != nil {
+		if err := s.DB.RecordConversationShareAccess(r.Context(), shareID, s.now().UTC()); err != nil {
 			s.Logger.Error("record share access", "shareId", shareID, "error", err)
 		}
 	}

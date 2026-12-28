@@ -117,10 +117,10 @@ func (db *DB) ListShareTemplateShares(ctx context.Context, assetSet, startDay, e
 	if !shareTemplateAssetSet.MatchString(assetSet) || limit < 1 || limit > 100 {
 		return nil, errors.New("invalid template usage query")
 	}
-	rows, err := db.sql.QueryContext(ctx, `SELECT u.share_id,COALESCE(s.title,'历史对话分享'),SUM(u.render_count),MAX(u.last_rendered_at)
-		FROM share_template_usage_daily u LEFT JOIN shares s ON s.id=u.share_id
+	rows, err := db.sql.QueryContext(ctx, `SELECT u.share_id,'历史对话分享',SUM(u.render_count),MAX(u.last_rendered_at)
+		FROM share_template_usage_daily u
 		WHERE u.asset_set=? AND u.usage_day>=? AND u.usage_day<=? AND u.render_count>0
-		GROUP BY u.share_id,s.title ORDER BY MAX(u.last_rendered_at) DESC,u.share_id LIMIT ?`, assetSet, startDay, endDay, limit)
+		GROUP BY u.share_id ORDER BY MAX(u.last_rendered_at) DESC,u.share_id LIMIT ?`, assetSet, startDay, endDay, limit)
 	if err != nil {
 		return nil, err
 	}

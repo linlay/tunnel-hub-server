@@ -27,12 +27,7 @@ func (s *Server) handleConversationHTMLPreview(w http.ResponseWriter, r *http.Re
 		writePublicConversationShareAttachmentError(w, http.StatusBadRequest)
 		return
 	}
-	share, err := s.DB.DescribePublicShare(r.Context(), id)
-	if errors.Is(err, store.ErrNotFound) {
-		err = s.DB.CheckPublicConversationShareAccess(r.Context(), id, s.now().UTC(), conversationShareSessionHash(r, id))
-	} else if err == nil && (share.Kind != "conversation" || share.SnapshotVersion != store.ConversationSnapshotVersion) {
-		err = store.ErrNotFound
-	}
+	err = s.DB.CheckPublicConversationShareAccess(r.Context(), id, s.now().UTC(), conversationShareSessionHash(r, id))
 	if err != nil {
 		status := http.StatusInternalServerError
 		if errors.Is(err, store.ErrNotFound) {
