@@ -28,14 +28,6 @@
 		respond 404
 	}
 
-	handle /api/pull/* {
-		reverse_proxy relay:8080
-	}
-
-	handle /api/push/* {
-		reverse_proxy relay:8080
-	}
-
 	handle /assets/conversation-export/* {
 		reverse_proxy relay:8080
 	}
@@ -76,15 +68,11 @@
 		reverse_proxy relay:8080
 	}
 
+	handle /transfer {
+		reverse_proxy relay:8080
+	}
+
 	handle /api/resource {
-		reverse_proxy relay:8080
-	}
-
-	handle /api/pull/* {
-		reverse_proxy relay:8080
-	}
-
-	handle /api/push/* {
 		reverse_proxy relay:8080
 	}
 

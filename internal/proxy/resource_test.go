@@ -6,7 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -22,7 +22,7 @@ import (
 
 type fakeResourceResult struct {
 	OpenRequest     tunnel.StreamRequest
-	ResourceRequest desktopResourceBusinessRequest
+	ResourceRequest desktopBusinessRequest
 	Pushed          []byte
 }
 
@@ -31,7 +31,7 @@ func TestRelayResourceRequestsDesktopAndReturnsPushedFile(t *testing.T) {
 	manager := NewManager()
 	relay := NewRelay(db, manager, nil, "example", "m.example.test", "example.test", 64<<20)
 	identityToken := configureProxyDesktopIdentity(t, relay, "user_1")
-	server := newResourceRelayTestServer(t, relay)
+	server := newTransferTestServer(t, relay)
 	defer server.Close()
 
 	registration := registerUploadDesktop(t, db, "desk.m.example.test")
@@ -42,7 +42,7 @@ func TestRelayResourceRequestsDesktopAndReturnsPushedFile(t *testing.T) {
 	go runFakeResourceDesktop(t, ctx, server.URL, identityToken, resultCh, fileBody, "text/plain", false, nil)
 	waitForDesktopConnection(t, manager, registration.Device.DeviceKey)
 
-	req, err := http.NewRequest(http.MethodGet, server.URL+"/api/resource?file=chat_resource%2Fnote.txt", nil)
+	req, err := http.NewRequest(http.MethodGet, server.URL+"/api/resource?file=chat_resource%2Fnote.txt&download=1", nil)
 	if err != nil {
 		t.Fatalf("new resource request: %v", err)
 	}
@@ -90,8 +90,8 @@ func TestRelayResourceRequestsDesktopAndReturnsPushedFile(t *testing.T) {
 		if err != nil {
 			t.Fatalf("parse push URL: %v", err)
 		}
-		if pushURL.Host != registration.Device.PublicHost || !strings.HasPrefix(pushURL.Path, "/api/push/") {
-			t.Fatalf("push URL = %q", result.ResourceRequest.Payload.PushURL)
+		if pushURL.Host != registration.Device.PublicHost || pushURL.Path != "/transfer" || pushURL.Scheme != "https" || !result.ResourceRequest.Payload.Download {
+			t.Fatal("invalid resource callback")
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("fake desktop did not receive resource request")
@@ -142,7 +142,7 @@ func TestRelayResourcePropagatesDesktopTokenRejection(t *testing.T) {
 	manager := NewManager()
 	relay := NewRelay(db, manager, nil, "example", "m.example.test", "example.test", 64<<20)
 	identityToken := configureProxyDesktopIdentity(t, relay, "user_1")
-	server := newResourceRelayTestServer(t, relay)
+	server := newTransferTestServer(t, relay)
 	defer server.Close()
 	registration := registerUploadDesktop(t, db, "desk.m.example.test")
 	ctx, cancel := context.WithCancel(context.Background())
@@ -165,65 +165,17 @@ func TestRelayResourcePropagatesDesktopTokenRejection(t *testing.T) {
 	}
 }
 
-func TestRelayPushValidatesTicketExpiryAndSizeWithoutFileNameHeader(t *testing.T) {
-	relay := NewRelay(nil, NewManager(), nil, "example", "m.example.test", "example.test", 4)
-	relay.resources.add(&pendingResource{
-		ID: "resource_ok", Ticket: "ticket_ok", FileName: "note.txt",
-		ExpiresAt: time.Now().Add(time.Minute), Ready: make(chan struct{}),
-	})
-	t.Cleanup(func() { relay.resources.remove("resource_ok") })
-
-	request := func(target, body string) *httptest.ResponseRecorder {
-		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodPost, target, strings.NewReader(body))
-		req.Header.Set("Content-Type", "text/plain")
-		relay.HandlePush(rec, req)
-		return rec
-	}
-	if rec := request("/api/push/resource_ok?ticket=bad", "body"); rec.Code != http.StatusForbidden {
-		t.Fatalf("bad ticket status = %d", rec.Code)
-	}
-	if rec := request("/api/push/missing?ticket=ticket", "body"); rec.Code != http.StatusNotFound {
-		t.Fatalf("missing status = %d", rec.Code)
-	}
-
-	relay.resources.mu.Lock()
-	relay.resources.items["resource_expired"] = &pendingResource{
-		ID: "resource_expired", Ticket: "ticket_expired", FileName: "note.txt",
-		ExpiresAt: time.Now().Add(-time.Minute), Ready: make(chan struct{}),
-	}
-	relay.resources.mu.Unlock()
-	if rec := request("/api/push/resource_expired?ticket=ticket_expired", "body"); rec.Code != http.StatusNotFound {
-		t.Fatalf("expired status = %d", rec.Code)
-	}
-	if rec := request("/api/push/resource_ok?ticket=ticket_ok", "too large"); rec.Code != http.StatusRequestEntityTooLarge {
-		t.Fatalf("oversize status = %d body=%s", rec.Code, rec.Body.String())
-	}
-	if rec := request("/api/push/resource_ok?ticket=ticket_ok", "data"); rec.Code != http.StatusOK {
-		t.Fatalf("push without file-name status = %d body=%s", rec.Code, rec.Body.String())
-	}
-}
-
-func TestWaitResourceReadyReturnsContextError(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	err := waitResourceReady(ctx, &pendingResource{Ready: make(chan struct{})})
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("wait error = %v", err)
-	}
-}
-
 func TestRelayResourceCleansPendingStateAfterDesktopError(t *testing.T) {
 	db := openProxyTestDB(t)
 	manager := NewManager()
 	relay := NewRelay(db, manager, nil, "example", "m.example.test", "example.test", 64<<20)
 	identityToken := configureProxyDesktopIdentity(t, relay, "user_1")
-	server := newResourceRelayTestServer(t, relay)
+	server := newTransferTestServer(t, relay)
 	defer server.Close()
 	registration := registerUploadDesktop(t, db, "desk.m.example.test")
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go runFakeResourceDesktop(t, ctx, server.URL, identityToken, nil, nil, "", false, func(stream *yamux.Stream, frame desktopResourceBusinessRequest) {
+	go runFakeResourceDesktop(t, ctx, server.URL, identityToken, nil, nil, "", false, func(stream *yamux.Stream, frame desktopBusinessRequest) {
 		_ = tunnel.WriteWSFrame(stream, websocket.TextMessage, []byte(`{"ns":"ap","frame":"error","type":"/api/resource","id":"`+frame.ID+`","code":404,"msg":"resource not found"}`))
 	})
 	waitForDesktopConnection(t, manager, registration.Device.DeviceKey)
@@ -241,31 +193,15 @@ func TestRelayResourceCleansPendingStateAfterDesktopError(t *testing.T) {
 		body, _ := io.ReadAll(resp.Body)
 		t.Fatalf("status = %d body=%s", resp.StatusCode, string(body))
 	}
-	relay.resources.mu.Lock()
-	count := len(relay.resources.items)
-	relay.resources.mu.Unlock()
+	relay.transfers.mu.Lock()
+	count := len(relay.transfers.items)
+	relay.transfers.mu.Unlock()
 	if count != 0 {
 		t.Fatalf("pending resources not cleaned: %d", count)
 	}
 }
 
-func newResourceRelayTestServer(t *testing.T, relay *Relay) *httptest.Server {
-	t.Helper()
-	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.URL.Path == "/tunnel":
-			relay.HandleTunnel(w, r)
-		case r.URL.Path == "/api/resource":
-			relay.HandleResource(w, r)
-		case strings.HasPrefix(r.URL.Path, "/api/push/"):
-			relay.HandlePush(w, r)
-		default:
-			relay.HandlePublic(w, r)
-		}
-	}))
-}
-
-func runFakeResourceDesktop(t *testing.T, ctx context.Context, relayURL, token string, resultCh chan<- fakeResourceResult, data []byte, mimeType string, rejectOpen bool, respond func(*yamux.Stream, desktopResourceBusinessRequest)) {
+func runFakeResourceDesktop(t *testing.T, ctx context.Context, relayURL, token string, resultCh chan<- fakeResourceResult, data []byte, mimeType string, rejectOpen bool, respond func(*yamux.Stream, desktopBusinessRequest)) {
 	t.Helper()
 	ws, _, err := websocket.DefaultDialer.DialContext(ctx, "ws"+strings.TrimPrefix(relayURL, "http")+"/tunnel", nil)
 	if err != nil {
@@ -302,6 +238,7 @@ func runFakeResourceDesktop(t *testing.T, ctx context.Context, relayURL, token s
 		return
 	}
 	defer stream.Close()
+	defer stream.Read(make([]byte, 1))
 	var request tunnel.StreamRequest
 	if err := tunnel.ReadJSON(stream, &request); err != nil {
 		t.Errorf("fake desktop read metadata: %v", err)
@@ -330,7 +267,7 @@ func runFakeResourceDesktop(t *testing.T, ctx context.Context, relayURL, token s
 		t.Errorf("resource frame type = %d", header.Type)
 		return
 	}
-	var frame desktopResourceBusinessRequest
+	var frame desktopBusinessRequest
 	if err := json.Unmarshal(payload, &frame); err != nil {
 		t.Errorf("decode resource frame: %v payload=%s", err, string(payload))
 		return
@@ -363,7 +300,7 @@ func runFakeResourceDesktop(t *testing.T, ctx context.Context, relayURL, token s
 	}
 	pushResponse, _ := io.ReadAll(httpResp.Body)
 	httpResp.Body.Close()
-	if httpResp.StatusCode != http.StatusOK {
+	if httpResp.StatusCode != http.StatusNoContent {
 		t.Errorf("push status = %d body=%s", httpResp.StatusCode, string(pushResponse))
 		return
 	}
@@ -372,10 +309,42 @@ func runFakeResourceDesktop(t *testing.T, ctx context.Context, relayURL, token s
 	}
 	response := map[string]any{
 		"ns": "ap", "frame": "response", "type": "/api/resource", "id": frame.ID,
-		"code": 0, "msg": "success", "data": map[string]any{},
+		"code": 0, "msg": "success", "data": map[string]any{"file": frame.Payload.File, "sizeBytes": len(data), "sha256": fmt.Sprintf("%x", sha256.Sum256(data)),
+			"status": 204, "mimeType": mimeType, "documentKind": "document-text", "revision": "14:123", "contentDisposition": "attachment; filename=note.txt"},
 	}
 	responseData, _ := json.Marshal(response)
 	if err := tunnel.WriteWSFrame(stream, websocket.TextMessage, responseData); err != nil {
 		t.Errorf("fake desktop write resource response: %v", err)
+	}
+}
+
+func TestTransferResourceMetadata(t *testing.T) {
+	db := openProxyTestDB(t)
+	relay := NewRelay(db, NewManager(), nil, "example", "m.example.test", "example.test", 64<<20)
+	token := configureProxyDesktopIdentity(t, relay, "user_1")
+	registration := registerUploadDesktop(t, db, "desk.m.example.test")
+	server := newTransferTestServer(t, relay)
+	defer server.Close()
+	go runFakeResourceDesktop(t, t.Context(), server.URL, token, nil, nil, "", false, func(stream *yamux.Stream, frame desktopBusinessRequest) {
+		if !frame.Payload.MetadataOnly || frame.Payload.PushURL != "" || frame.Payload.Download {
+			t.Error("invalid HEAD")
+		}
+		relay.transfers.mu.Lock()
+		if len(relay.transfers.items) != 0 {
+			t.Error("metadata created a ticket")
+		}
+		relay.transfers.mu.Unlock()
+		data := fmt.Sprintf(`{"ns":"ap","frame":"response","id":%q,"type":"/api/resource","code":0,"data":{"file":"chat/a","sizeBytes":15,"mimeType":"text/plain","documentKind":"document-text","revision":"15:23"}}`, frame.ID)
+		tunnel.WriteWSFrame(stream, websocket.TextMessage, []byte(data))
+	})
+	waitForDesktopConnection(t, relay.Manager, registration.Device.DeviceKey)
+	req := httptest.NewRequest("HEAD", "/api/resource?file=chat/a", nil)
+	req.Host = registration.Device.PublicHost
+	req.Header.Set("X-Account-Authorization", "Bearer "+token)
+	req.Header.Set("Authorization", "Bearer desktop-app-token")
+	w := httptest.NewRecorder()
+	relay.HandleResource(w, req)
+	if w.Code != 200 || w.Body.Len() != 0 || w.Header().Get("Content-Length") != "15" || w.Header().Get("X-Document-Revision") != "15:23" || w.Header().Get("Content-Disposition") != "" {
+		t.Fatal(w.Code, w.Header())
 	}
 }

@@ -12,8 +12,6 @@ import (
 	"net/http/httptest"
 	"net/textproto"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -41,12 +39,12 @@ func TestRelayUploadRejectsMainHost(t *testing.T) {
 	}
 }
 
-func TestRelayUploadForwardsToDesktopAndServesPull(t *testing.T) {
+func TestRelayUploadForwardsToDesktopAndTransfers(t *testing.T) {
 	db := openProxyTestDB(t)
 	manager := NewManager()
 	relay := NewRelay(db, manager, nil, "example", "m.example.test", "example.test", 64<<20)
 	identityToken := configureProxyDesktopIdentity(t, relay, "user_1")
-	server := newUploadRelayTestServer(t, relay)
+	server := newTransferTestServer(t, relay)
 	defer server.Close()
 
 	registration := registerUploadDesktop(t, db, "desk.m.example.test")
@@ -107,8 +105,8 @@ func TestRelayUploadForwardsToDesktopAndServesPull(t *testing.T) {
 			result.UploadRequest.Payload.Upload.SHA256 != hex.EncodeToString(sum[:]) {
 			t.Fatalf("upload metadata = %#v", result.UploadRequest.Payload.Upload)
 		}
-		if !strings.Contains(result.UploadRequest.Payload.Upload.URL, "/api/pull/") {
-			t.Fatalf("pull url = %q", result.UploadRequest.Payload.Upload.URL)
+		if !strings.HasPrefix(result.UploadRequest.Payload.Upload.URL, "https://desk.m.example.test/transfer?ticket=") {
+			t.Fatal("invalid transfer callback")
 		}
 		if string(result.Downloaded) != "hello upload" {
 			t.Fatalf("downloaded body = %q", string(result.Downloaded))
@@ -122,7 +120,7 @@ func TestRelayUploadRequiresFieldsAndDesktopOnline(t *testing.T) {
 	db := openProxyTestDB(t)
 	manager := NewManager()
 	relay := NewRelay(db, manager, nil, "example", "m.example.test", "example.test", 64<<20)
-	server := newUploadRelayTestServer(t, relay)
+	server := newTransferTestServer(t, relay)
 	defer server.Close()
 	identityToken := configureProxyDesktopIdentity(t, relay, "user_1")
 	registration := registerUploadDesktop(t, db, "desk.m.example.test")
@@ -201,54 +199,12 @@ func TestRelayUploadRequiresFieldsAndDesktopOnline(t *testing.T) {
 	}
 }
 
-func TestRelayPullRejectsInvalidAndExpiredTickets(t *testing.T) {
-	relay := NewRelay(nil, NewManager(), nil, "example", "m.example.test", "example.test", 64<<20)
-	path := writePullFixture(t, "pull body")
-	relay.uploads.add(&pendingUpload{
-		ID:        "upload_ok",
-		Ticket:    "ticket_ok",
-		Path:      path,
-		FileName:  "pull.txt",
-		MimeType:  "text/plain",
-		SizeBytes: int64(len("pull body")),
-		SHA256:    "",
-		ExpiresAt: time.Now().Add(time.Minute),
-	})
-	t.Cleanup(func() { relay.uploads.remove("upload_ok") })
-
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/api/pull/upload_ok?ticket=bad", nil)
-	relay.HandlePull(rec, req)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("invalid ticket status = %d body=%s", rec.Code, rec.Body.String())
-	}
-
-	expiredPath := writePullFixture(t, "expired")
-	relay.uploads.mu.Lock()
-	relay.uploads.items["upload_expired"] = &pendingUpload{
-		ID:        "upload_expired",
-		Ticket:    "ticket_expired",
-		Path:      expiredPath,
-		FileName:  "expired.txt",
-		MimeType:  "text/plain",
-		SizeBytes: int64(len("expired")),
-		ExpiresAt: time.Now().Add(-time.Second),
-	}
-	relay.uploads.mu.Unlock()
-	rec = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodGet, "/api/pull/upload_expired?ticket=ticket_expired", nil)
-	relay.HandlePull(rec, req)
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("expired ticket status = %d body=%s", rec.Code, rec.Body.String())
-	}
-}
-
 func TestRelayUploadCleansPendingFileAfterDesktopError(t *testing.T) {
 	db := openProxyTestDB(t)
 	manager := NewManager()
 	relay := NewRelay(db, manager, nil, "example", "m.example.test", "example.test", 64<<20)
 	identityToken := configureProxyDesktopIdentity(t, relay, "user_1")
-	server := newUploadRelayTestServer(t, relay)
+	server := newTransferTestServer(t, relay)
 	defer server.Close()
 
 	registration := registerUploadDesktop(t, db, "desk.m.example.test")
@@ -279,15 +235,15 @@ func TestRelayUploadCleansPendingFileAfterDesktopError(t *testing.T) {
 		body, _ := io.ReadAll(resp.Body)
 		t.Fatalf("status = %d body=%s", resp.StatusCode, string(body))
 	}
-	relay.uploads.mu.Lock()
-	count := len(relay.uploads.items)
-	relay.uploads.mu.Unlock()
+	relay.transfers.mu.Lock()
+	count := len(relay.transfers.items)
+	relay.transfers.mu.Unlock()
 	if count != 0 {
 		t.Fatalf("pending uploads not cleaned: %d", count)
 	}
 }
 
-func newUploadRelayTestServer(t *testing.T, relay *Relay) *httptest.Server {
+func newTransferTestServer(t *testing.T, relay *Relay) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -295,8 +251,8 @@ func newUploadRelayTestServer(t *testing.T, relay *Relay) *httptest.Server {
 			relay.HandleTunnel(w, r)
 		case r.URL.Path == "/api/upload":
 			relay.HandleUpload(w, r)
-		case strings.HasPrefix(r.URL.Path, "/api/pull/"):
-			relay.HandlePull(w, r)
+		case r.URL.Path == "/api/resource":
+			relay.HandleResource(w, r)
 		default:
 			relay.HandlePublic(w, r)
 		}
@@ -354,6 +310,7 @@ func runFakeUploadDesktop(t *testing.T, ctx context.Context, relayURL, token str
 		return
 	}
 	defer stream.Close()
+	defer stream.Read(make([]byte, 1))
 	var request tunnel.StreamRequest
 	if err := tunnel.ReadJSON(stream, &request); err != nil {
 		t.Errorf("fake desktop read metadata: %v", err)
@@ -432,7 +389,7 @@ func runFakeUploadDesktop(t *testing.T, ctx context.Context, relayURL, token str
 				"name":        frame.Payload.Upload.Name,
 				"mimeType":    frame.Payload.Upload.MimeType,
 				"sizeBytes":   len(downloaded),
-				"url":         "/api/resource?file=chat_upload%2Fnote.txt",
+				"url":         "@chat/note.txt",
 				"sha256":      frame.Payload.Upload.SHA256,
 				"sandboxPath": "/workspace/" + frame.Payload.Upload.Name,
 			},
@@ -473,11 +430,25 @@ func uploadMultipartBody(t *testing.T, fields map[string]string, fileName, mimeT
 	return body, writer.FormDataContentType()
 }
 
-func writePullFixture(t *testing.T, value string) string {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "pull.txt")
-	if err := os.WriteFile(path, []byte(value), 0o600); err != nil {
-		t.Fatalf("write pull fixture: %v", err)
+func TestTransferUploadReceipt(t *testing.T) {
+	p := transferPayload{RequestID: "r", ChatID: "c", Upload: &desktopUploadTicket{Name: "x", SizeBytes: 0, SHA256: strings.Repeat("0", 64)}}
+	saved := map[string]any{"name": "x", "id": "u", "url": "@chat/references/u-" + strings.Repeat("a", 32) + "/x", "sizeBytes": 0, "sha256": p.Upload.SHA256, "path": "/local/x"}
+	receipt := map[string]any{"chatId": "c", "requestId": "r", "upload": saved}
+	for _, obj := range []map[string]any{receipt, saved} {
+		for key, value := range obj {
+			if key == "path" {
+				continue
+			}
+			data, _ := json.Marshal(receipt)
+			if !p.validUpload(data) {
+				t.Fatal("valid version rejected")
+			}
+			delete(obj, key)
+			data, _ = json.Marshal(receipt)
+			if p.validUpload(data) {
+				t.Fatalf("missing %s accepted", key)
+			}
+			obj[key] = value
+		}
 	}
-	return path
 }

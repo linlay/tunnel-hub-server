@@ -39,8 +39,7 @@ type Relay struct {
 	desktopIdentityVerifier  *auth.SSOJWTVerifier
 	allowMissingTunnelScope  bool
 	trustedProxyCIDRs        []*net.IPNet
-	uploads                  *uploadStore
-	resources                *resourceStore
+	transfers                transferStore
 }
 
 type webAppRelayOptions struct {
@@ -108,8 +107,7 @@ func NewRelay(db *store.DB, manager *Manager, logger *slog.Logger, brandID, desk
 		DesktopBaseDomain:        normalizeBaseDomain(desktopBaseDomain),
 		WebAppBaseDomain:         normalizeBaseDomain(webAppBaseDomain),
 		MobileWebAppCookieSecure: true,
-		uploads:                  newUploadStore(),
-		resources:                newResourceStore(),
+		transfers:                transferStore{items: make(map[string]*transfer)},
 	}
 }
 
@@ -356,6 +354,10 @@ func (r *Relay) HandlePublic(w http.ResponseWriter, req *http.Request) {
 	if isHostUnderBaseDomain(req.Host, r.DesktopBaseDomain) {
 		if _, _, ok := mobileWebAppHost(req.Host, r.DesktopBaseDomain); ok {
 			r.handleMobileWebAppPublic(w, req)
+			return
+		}
+		if req.URL.EscapedPath() == "/transfer" && tunnel.NormalizeHost(req.Host) != normalizeBaseDomain(r.DesktopBaseDomain) {
+			r.handleTransfer(w, req)
 			return
 		}
 		r.handleDesktopPublic(w, req)

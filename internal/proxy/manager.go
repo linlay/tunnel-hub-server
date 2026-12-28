@@ -158,15 +158,20 @@ func (m *Manager) CloseSession(sessionID string) error {
 }
 
 func (m *Manager) OpenStream(ctx context.Context, key ConnectionKey) (*yamux.Stream, error) {
+	stream, _, err := m.openStream(ctx, key)
+	return stream, err
+}
+
+func (m *Manager) openStream(ctx context.Context, key ConnectionKey) (*yamux.Stream, *ActiveTunnel, error) {
 	m.mu.RLock()
 	active := m.active[key]
 	m.mu.RUnlock()
 	if active == nil || active.Yamux == nil || active.Yamux.IsClosed() {
-		return nil, ErrNoTunnel
+		return nil, nil, ErrNoTunnel
 	}
 	stream, err := active.Yamux.OpenStream()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	m.totalStreams.Add(1)
 	m.activeStreams.Add(1)
@@ -174,7 +179,7 @@ func (m *Manager) OpenStream(ctx context.Context, key ConnectionKey) (*yamux.Str
 		<-ctx.Done()
 		_ = stream.Close()
 	}()
-	return stream, nil
+	return stream, active, nil
 }
 
 func (m *Manager) StreamClosed() {

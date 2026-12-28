@@ -14,7 +14,7 @@
 典型域名规划：
 
 - `hub.example.test`: 管理前端、`/api/admin`、`/api/desktop`、`/api/components` 和 `/tunnel`；不提供附件业务 API。
-- `*.m.example.test`: 普通设备 Host 打开 Desktop public mini site；`<device>-<frontendPort>.m.example.test` 的全部请求，以及普通设备 Host 的 WebSocket upgrade、`POST /api/upload` 和 `GET /api/resource` 请求进入 Relay。
+- `*.m.example.test`: 普通设备 Host 打开 Desktop public mini site；`<device>-<frontendPort>.m.example.test` 的全部请求，以及普通设备 Host 的 WebSocket upgrade、`POST /api/upload` 、`GET 或 HEAD /api/resource` 和 `/transfer` 请求进入 Relay。
 - `*-wa.example.test`: Desktop WebApp 反向代理入口，支持 HTTP 和 WebSocket，并由 `*.example.test` 单层泛域名覆盖。
 - `share.example.test`: 分享的公开只读 origin；边缘网关将 `/share/*` 和 `/assets/conversation-export/*` 转发到 Relay。前者提供对话快照页面、文字上下文和附件，后者返回对话渲染资源。
 
@@ -239,7 +239,7 @@ docker compose up -d --build
 - Public Desktop site: `127.0.0.1:11965 -> 80`
 - `hub.example.test/`: 转发到 website 容器。
 - `hub.example.test/api/admin`, `/api/desktop`, `/api/components`, `/tunnel`: 转发到 Relay；`/api/upload`、`/api/resource` 和旧 `/api/download` 明确返回 404。
-- `*.m.example.test`: `<device>-<frontendPort>.m.example.test` 的全部路径，以及普通设备 Host 的 WebSocket upgrade、`POST /api/upload` 和 `GET /api/resource` 转发到 Relay；普通 `<device>.m.example.test` HTTP 转发到 public Desktop site。
+- `*.m.example.test`: `<device>-<frontendPort>.m.example.test` 的全部路径，以及普通设备 Host 的 WebSocket upgrade、`POST /api/upload` 、`GET 或 HEAD /api/resource` 和 `/transfer` 转发到 Relay；普通 `<device>.m.example.test` HTTP 转发到 public Desktop site。
 - `*-wa.example.test`: 由 `*.example.test` 通配符入口直接转发到 Relay。
 - `share.example.test/share/*` 由公开边缘网关直接转发到 Relay。Relay 查询当前配置的数据库后返回 HTML；`/assets/conversation-export/*` 在分享 origin 和 Tunnel API origin 都返回已发布的不可变 JS/CSS/font 资产（含内置历史资源），供线上分享、落盘导出和本地 loopback 环境复用。HTML 资源 origin 由 Desktop Worker 按当前 Tunnel 配置注入，不绑定固定域名。
 
@@ -396,10 +396,19 @@ curl -X PUT https://hub.example.test/api/desktop/devices/mac-mini/webapps/notes 
 
 到期后公网入口返回 404，已接入的转发流按接入时的截止时间关闭。升级顺序为 Hub、Desktop。旧发布保留原地址，使用新版 Desktop 重新发布后恢复访问。
 
+### 聊天文件中继
+
+设备域以 Host 确定目标。上传要求非空 chatId，默认请求体上限为 64 MiB，包含表单开销，有效上限取 MAX_REQUEST_BODY_BYTES 与 100 MiB 较小者。
+目标 Platform 使用 HTTPS /transfer?ticket=… 单次地址，GET 拉取上传，POST 以原始字节回传资源（成功 204）。绑定具体连接、设备域与方向，最长 120 秒。
+上传核对正式会话和保存引用，下载核对资源键、大小与 SHA-256。两者都等正文和业务回执齐全。失败须从原业务入口重试。
+省略 download 时按原件类型预览。HEAD 只查元信息，无传输票据。GET 保留 X-Content-SHA256，二者均返回文档分类和版本。
+先升级目标 Platform 和 Desktop，再切设备域代理，排空旧请求后切 Relay。回调须回到签发实例，禁止记录查询串。回滚也先排空并成套恢复。
+
 上传附件到 Desktop chat：
 
 ```bash
 curl -X POST https://device.m.example.test/api/upload \
+  -H "X-Account-Authorization: Bearer $OFFICIAL_SSO_JWT" \
   -H "Authorization: Bearer $DESKTOP_APP_TOKEN" \
   -F chatId=chat_xxx \
   -F file=@./note.txt
@@ -408,7 +417,8 @@ curl -X POST https://device.m.example.test/api/upload \
 从 Desktop chat 下载附件：
 
 ```bash
-curl -OJ 'https://device.m.example.test/api/resource?file=chat_xxx%2Fnote.txt' \
+curl -OJ 'https://device.m.example.test/api/resource?file=chat_xxx%2Fnote.txt&download=1' \
+  -H "X-Account-Authorization: Bearer $OFFICIAL_SSO_JWT" \
   -H "Authorization: Bearer $DESKTOP_APP_TOKEN"
 ```
 
@@ -427,7 +437,7 @@ curl https://hub.example.test/api/components
 - WebSocket 无法升级：检查反向代理是否保留 `Upgrade` 和 `Connection` 头。
 - Desktop public mini site 没有打开：确认 `*.m.example.test` 普通 HTTP 已转发到 `tunnel-hub-public`，不是 Relay。
 - 附件上传返回 `desktop is offline`：确认请求 Host 对应的 Desktop 已连接 `/tunnel`。
-- 附件资源返回 `desktop resource timed out`：确认 Desktop 已实现 `/api/resource` 业务帧，并能访问 Hub 提供的 ticket 保护回推 URL。
+- 附件资源返回 `desktop resource timed out`：确认 Desktop 已注册，目标 Platform 能回传原件并返回完整回执。
 - 公网 Host 404：检查 DNS wildcard、Nginx/Caddy wildcard route，以及三个 domain 环境变量。
 
 ### 跨应用发布检查

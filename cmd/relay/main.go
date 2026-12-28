@@ -108,12 +108,8 @@ func run() error {
 			relay.HandleTunnel(w, r)
 		case r.URL.Path == "/api/upload":
 			relay.HandleUpload(w, r)
-		case strings.HasPrefix(r.URL.Path, "/api/pull/"):
-			relay.HandlePull(w, r)
 		case r.URL.Path == "/api/resource":
 			relay.HandleResource(w, r)
-		case strings.HasPrefix(r.URL.Path, "/api/push/"):
-			relay.HandlePush(w, r)
 		case r.URL.Path == "/api/download" || strings.HasPrefix(r.URL.Path, "/api/download/"):
 			http.NotFound(w, r)
 		case r.URL.Path == "/api/components":

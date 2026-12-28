@@ -37,7 +37,7 @@ Relay 入口在 `cmd/relay/main.go`，启动顺序是：
 - 普通服务 Host: 通过 `routes.public_host` 找 active route，打开对应 token 的 yamux stream，转发 HTTP/WebSocket 到 Agent 本地服务。
 - `*.m.example.test`: Desktop public Host。WebSocket upgrade 请求进入 Relay，向 Desktop tunnel stream 发送 `ns=d` / `desktop.websocket.open` 元数据；普通 HTTP 由宿主机反向代理转发到 `tunnel-hub-public`。
 - `*.m.example.test/api/upload`: Mobile 上传入口，只从请求 Host 确定 Desktop，内部发送 `ns=ap`, `type=/api/upload`；multipart 不允许携带 `publicHost`。
-- `*.m.example.test/api/resource`: Mobile 资源入口，内部发送 `ns=ap`, `type=/api/resource` 和 `{file,pushURL}`；Desktop 通过 ticket 保护的 `/api/push/{id}` 回推文件。
+- `*.m.example.test/api/resource` 支持 GET 和 HEAD，前者传 file、download 和 pushURL，后者只取 metadataOnly 元信息。
 - `*-wa.example.test`: Desktop WebApp public HTTP/WebSocket。Relay 通过 WebApp route 与所属 deviceKey 打开 Desktop stream，向 Desktop 发送 `ns=wa` 的 `http.request` 或 `websocket.connect` 元数据。
 - `share.example.test`: 分享只读站点。公开边缘网关将 `/share/*` 和 `/assets/conversation-export/*` 转发到 Relay；Tunnel API origin 也暴露对话模板。Relay 将 `ConversationSnapshotV1` 注入当前唯一模板，按撤销、到期和一次性领取策略提供页面及附件。文字上下文接口只读有效的非一次性分享。对话完整模板包由 WebClient 独立 release 生成 ZIP，管理员上传后手动启用；shareassets 独占资源根下 templates 及持久 current，历史资源含编译期 embed.FS 继续保留。
 
@@ -119,7 +119,7 @@ Relay 入口在 `cmd/relay/main.go`，启动顺序是：
 - WebApp WebSocket metadata 使用 `ns=wa`, `type=websocket.connect`。
 - Desktop public WebSocket metadata 使用 `ns=d`, `type=desktop.websocket.open`。
 - Agent Platform 业务帧的 `ns=ap` 只存在于内部 WebSocket 协议，不映射成 HTTP URL 前缀。
-- `/api/pull/{id}` 与 `/api/push/{id}` 是 ticket 保护的内部附件数据面，不属于客户端公共 API。
+- 设备域的 `/transfer?ticket=…` 仅供目标 Platform 使用，GET 取上传，POST 回传原件。票据绑定连接、Host、方法，最长两分钟且限一次。
 
 ## 7. 开发要点
 
