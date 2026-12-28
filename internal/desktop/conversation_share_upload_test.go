@@ -457,6 +457,13 @@ func TestConversationSharePermanentReadsFrozenAttachmentUntilRevoked(t *testing.
 	if response := read(attachmentPath + "?embed=1"); response.Code != http.StatusOK {
 		t.Fatalf("permanent attachment status=%d", response.Code)
 	}
+	file := filepath.Join(cfg.ConversationShareResourceDir, "shares", share.ID, "resources", pdfID)
+	if err := os.WriteFile(file, bytes.Repeat([]byte("x"), len(pdf)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if response := read(pagePath + "/attachments/" + pdfID + "/download"); response.Code != http.StatusInternalServerError {
+		t.Fatal("corrupt resource hash was not checked", response.Code)
+	}
 	if err := db.RevokeConversationShare(request.Context(), share.ID, "42", now); err != nil {
 		t.Fatal(err)
 	}

@@ -1,0 +1,18 @@
+{
+  "version":1,"title":"月费","locale":"zh-CN","createdAt":1700000000000,"capturedAt":1700000000020,
+  "attachments":[{"id":"0123456789abcdef01234567","name":"a.png","sourceRef":"a.png","mimeType":"image/png"}],
+  "turns":[{"runId":"r","queryAt":1700000000000,"startedAt":1700000000001,"outcome":"completed","nodes":[
+    {"id":"1","runId":"r","at":1700000000001,"kind":"message","role":"user","text":"A 每月 180 元","attachmentIds":["0123456789abcdef01234567"]},
+    {"id":"2","runId":"r","at":1700000000002,"kind":"thinking","role":"assistant","text":"secret"},
+    {"id":"3","runId":"r","at":1700000000003,"kind":"message","role":"user","steerId":"s","text":"B 每月 120 元"},
+    {"id":"4","runId":"r","at":1700000000004,"kind":"content","role":"assistant","taskId":"child","text":"secret"},
+    {"id":"5","runId":"r","at":1700000000005,"kind":"message","role":"user","origin":{"type":"agent"},"text":"secret"},
+    {"id":"6","runId":"r","at":1700000000006,"kind":"message","role":"user","origin":{"type":"automation"},"text":"secret"},
+    {"id":"7","runId":"r","at":1700000000007,"kind":"message","role":"system","text":"secret"},
+    {"id":"8","runId":"r","at":1700000000008,"kind":"planning","role":"assistant","text":"secret"},
+    {"id":"9","runId":"r","at":1700000000009,"kind":"tool","argsText":"secret","resultText":"secret"},
+    {"id":"10","runId":"r","at":1700000000010,"kind":"content","text":"收到"}
+  ]},{"runId":"b","queryAt":1700000000011,"startedAt":1700000000011,"outcome":"completed","nodes":[
+    {"id":"11","runId":"b","at":1700000000011,"kind":"message","role":"assistant","text":"可以比较"}
+  ]}]
+}

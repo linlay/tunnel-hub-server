@@ -644,10 +644,6 @@ func (db *DB) GetActiveDesktopWebAppRouteByHost(ctx context.Context, host string
 	return scanDesktopWebAppRoute(db.sql.QueryRowContext(ctx, activeDesktopWebAppRouteQuery+` AND w.public_host = ?`, databaseTime(time.Now()), tunnel.NormalizeHost(host)))
 }
 
-func (db *DB) GetActiveDesktopWebAppRouteByID(ctx context.Context, id string) (DesktopWebAppRoute, error) {
-	return scanDesktopWebAppRoute(db.sql.QueryRowContext(ctx, activeDesktopWebAppRouteQuery+` AND w.id = ?`, databaseTime(time.Now()), id))
-}
-
 func (db *DB) GetActiveOwnedDesktopWebAppRoute(ctx context.Context, owner, deviceID, name string) (DesktopWebAppRoute, error) {
 	return scanDesktopWebAppRoute(db.sql.QueryRowContext(ctx, activeDesktopWebAppRouteQuery+` AND d.owner_user_id = ? AND d.display_device_id = ? AND w.name = ?`, databaseTime(time.Now()), owner, deviceID, name))
 }

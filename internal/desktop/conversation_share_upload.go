@@ -15,7 +15,6 @@ import (
 	"unicode/utf8"
 
 	"example.invalid/tunnel-hub-server/internal/config"
-	"example.invalid/tunnel-hub-server/internal/sharecontract"
 	"example.invalid/tunnel-hub-server/internal/sharefiles"
 	"example.invalid/tunnel-hub-server/internal/store"
 )
@@ -60,30 +59,8 @@ func (r *conversationSnapshotResource) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// The old decoder owns sourceRef/Snapshot validation; the streaming uploader
-// underneath is shared with v2. Neither route buffers resource bodies in memory.
-func decodeConversationShare(w http.ResponseWriter, r *http.Request, stage *sharefiles.Stage, limits config.ConversationShareLimits) ([]byte, []store.ConversationShareResource, error) {
-	return decodeShareUpload(w, r, stage, limits, "snapshot", "attachment:", func(data []byte) ([]sharecontract.Resource, error) {
-		descriptors, err := parseConversationSnapshotResources(data)
-		if err != nil {
-			return nil, err
-		}
-		var snapshot struct {
-			Attachments []conversationSnapshotResource `json:"attachments"`
-		}
-		if err := json.Unmarshal(data, &snapshot); err != nil {
-			return nil, errors.New("invalid conversation snapshot")
-		}
-		ordered := make([]sharecontract.Resource, 0, len(descriptors))
-		for _, item := range snapshot.Attachments {
-			ordered = append(ordered, sharecontract.Resource{ID: item.ID, Name: item.Name, MIMEType: item.MIMEType, Size: item.Size, SHA256: item.SHA256})
-		}
-		return ordered, nil
-	})
-}
-
-func decodeShareUpload(w http.ResponseWriter, r *http.Request, stage *sharefiles.Stage, limits config.ConversationShareLimits,
-	manifestName, resourcePrefix string, decodeResources func([]byte) ([]sharecontract.Resource, error)) (manifest []byte, resources []store.ConversationShareResource, err error) {
+// Keep only the bounded snapshot in memory. Stream each attachment into staging.
+func decodeConversationShare(w http.ResponseWriter, r *http.Request, stage *sharefiles.Stage, limits config.ConversationShareLimits) (snapshot []byte, resources []store.ConversationShareResource, err error) {
 	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || mediaType != "multipart/form-data" || stage == nil {
 		return nil, nil, errors.New("Content-Type must be multipart/form-data")
@@ -99,9 +76,7 @@ func decodeShareUpload(w http.ResponseWriter, r *http.Request, stage *sharefiles
 	if err != nil {
 		return nil, nil, errors.New("invalid share multipart request")
 	}
-	var ordered []sharecontract.Resource
-	descriptors := make(map[string]sharecontract.Resource)
-	uploaded := make(map[string]store.ConversationShareResource)
+	var pending map[string]conversationSnapshotResource
 	var total int64
 	for {
 		part, readErr := reader.NextPart()
@@ -112,41 +87,29 @@ func decodeShareUpload(w http.ResponseWriter, r *http.Request, stage *sharefiles
 			return nil, nil, fmt.Errorf("invalid share multipart request: %w", readErr)
 		}
 		name := part.FormName()
-		if name == manifestName {
-			if manifest != nil || len(uploaded) != 0 {
-				return nil, nil, errors.New("manifest must be the first and only manifest part")
+		if name == "snapshot" {
+			if snapshot != nil {
+				return nil, nil, errors.New("snapshot must be the first and only snapshot part")
 			}
-			if manifestName == sharecontract.ManifestPart {
-				contentType, _, mimeErr := mime.ParseMediaType(part.Header.Get("Content-Type"))
-				if mimeErr != nil || contentType != "application/json" {
-					return nil, nil, errors.New("share manifest must be application/json")
-				}
-			}
-			manifest, err = io.ReadAll(io.LimitReader(part, limits.MaxSnapshotBytes+1))
+			snapshot, err = io.ReadAll(io.LimitReader(part, limits.MaxSnapshotBytes+1))
 			if err != nil {
 				return nil, nil, err
 			}
-			if int64(len(manifest)) > limits.MaxSnapshotBytes {
+			if int64(len(snapshot)) > limits.MaxSnapshotBytes {
 				return nil, nil, &conversationShareSizeError{"snapshot_too_large", limits.MaxSnapshotBytes}
 			}
-			ordered, err = decodeResources(manifest)
+			pending, err = parseConversationSnapshotResources(snapshot)
 			if err != nil {
 				return nil, nil, err
-			}
-			for _, item := range ordered {
-				if descriptors[item.ID].ID != "" {
-					return nil, nil, errors.New("duplicate share resource")
-				}
-				descriptors[item.ID] = item
 			}
 			continue
 		}
-		if !strings.HasPrefix(name, resourcePrefix) || manifest == nil {
+		if !strings.HasPrefix(name, "attachment:") || snapshot == nil {
 			return nil, nil, errors.New("unknown share part")
 		}
-		id := strings.TrimPrefix(name, resourcePrefix)
-		descriptor, ok := descriptors[id]
-		if !ok || uploaded[id].ID != "" || part.FileName() != descriptor.Name {
+		id := strings.TrimPrefix(name, "attachment:")
+		descriptor, ok := pending[id]
+		if !ok || part.FileName() != descriptor.Name {
 			return nil, nil, errors.New("invalid share resource part")
 		}
 		partMIME, _, mimeErr := mime.ParseMediaType(part.Header.Get("Content-Type"))
@@ -168,19 +131,18 @@ func decodeShareUpload(w http.ResponseWriter, r *http.Request, stage *sharefiles
 		if written.Size != descriptor.Size || written.SHA256 != descriptor.SHA256 {
 			return nil, nil, errors.New("share resource integrity mismatch")
 		}
-		uploaded[id] = store.ConversationShareResource{ID: id, Name: descriptor.Name, MIMEType: descriptor.MIMEType, Size: written.Size, SHA256: written.SHA256, Path: descriptor.Path}
+		resources = append(resources, store.ConversationShareResource{
+			ID: id, Name: descriptor.Name, MIMEType: descriptor.MIMEType, Size: written.Size, SHA256: written.SHA256,
+		})
+		delete(pending, id)
 	}
 	if _, err := io.Copy(io.Discard, r.Body); err != nil {
 		return nil, nil, err
 	}
-	if len(manifest) == 0 || len(uploaded) != len(descriptors) {
+	if len(snapshot) == 0 || len(pending) != 0 {
 		return nil, nil, errors.New("missing share resource")
 	}
-	resources = make([]store.ConversationShareResource, 0, len(ordered))
-	for _, item := range ordered {
-		resources = append(resources, uploaded[item.ID])
-	}
-	return manifest, resources, nil
+	return snapshot, resources, nil
 }
 
 func parseConversationSnapshotResources(snapshot []byte) (map[string]conversationSnapshotResource, error) {
@@ -205,8 +167,8 @@ func parseConversationSnapshotResources(snapshot []byte) (map[string]conversatio
 	for _, descriptor := range envelope.Attachments {
 		if !resourceIDPattern.MatchString(descriptor.ID) || descriptors[descriptor.ID].ID != "" ||
 			descriptor.Size < 0 || !resourceHashPattern.MatchString(descriptor.SHA256) ||
-			!resourceMIMEPattern.MatchString(descriptor.MIMEType) || descriptor.MIMEType != strings.ToLower(descriptor.MIMEType) || len(descriptor.Name) > 255 ||
-			descriptor.Name == "" || strings.ContainsAny(descriptor.Name, "/\\") ||
+			len(descriptor.MIMEType) > 100 || !resourceMIMEPattern.MatchString(descriptor.MIMEType) || descriptor.MIMEType != strings.ToLower(descriptor.MIMEType) || len(descriptor.Name) > 255 ||
+			strings.TrimSpace(descriptor.Name) == "" || strings.ContainsAny(descriptor.Name, "/\\") ||
 			strings.ContainsFunc(descriptor.Name, unicode.IsControl) || !canonicalChatSourceRef(descriptor.SourceRef) || sourceRefs[descriptor.SourceRef] {
 			return nil, errors.New("invalid conversation resource descriptor")
 		}

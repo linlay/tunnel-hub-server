@@ -1,7 +1,6 @@
 package desktop
 
 import (
-	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -64,17 +63,61 @@ func (s *Server) handleCreateConversationShare(w http.ResponseWriter, r *http.Re
 		writeError(w, http.StatusBadRequest, "unsupported conversation snapshot version")
 		return
 	}
-	share, shareURL, ok := s.publishShare(w, r, principal.UserID, decodeLegacyShare(conversationID),
-		s.conversationShareResources, func(ctx context.Context, share store.ConversationShare, resources []store.ConversationShareResource) (store.ConversationShare, error) {
-			var expiresAt *time.Time
-			if policy.duration > 0 {
-				value := share.CreatedAt.Add(policy.duration)
-				expiresAt = &value
-			}
-			return s.DB.CreateConversationShareWithResources(ctx, share.ID, share.OwnerUserID, share.ConversationID,
-				share.SnapshotVersion, share.SnapshotJSON, resources, share.CreatedAt, expiresAt, policy.singleUse)
-		})
-	if !ok {
+	if r.URL.RawQuery != "" {
+		writeError(w, http.StatusBadRequest, "share creation does not accept query parameters")
+		return
+	}
+	files := s.conversationShareResources
+	if files == nil {
+		writeError(w, http.StatusServiceUnavailable, "share resource storage is unavailable")
+		return
+	}
+	shareURL, err := s.conversationShareBaseURL()
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+	id, err := store.NewConversationShareID()
+	if err != nil {
+		s.writeInternal(w, "create share id", err)
+		return
+	}
+	stage, err := files.Begin()
+	if err != nil {
+		s.writeInternal(w, "stage share resources", err)
+		return
+	}
+	defer stage.Abort()
+	snapshot, resources, err := decodeConversationShare(w, r, stage, s.Config.ShareLimits)
+	if err != nil {
+		var size *conversationShareSizeError
+		switch {
+		case errors.As(err, &size):
+			writeJSON(w, http.StatusRequestEntityTooLarge, size)
+		case errors.Is(err, errConversationShareResourceStorage):
+			s.writeInternal(w, "write share resources", err)
+		default:
+			writeError(w, http.StatusBadRequest, err.Error())
+		}
+		return
+	}
+	if err := stage.Commit(id); err != nil {
+		s.writeInternal(w, "commit share resources", err)
+		return
+	}
+	now := s.now().UTC()
+	var expiresAt *time.Time
+	if policy.duration > 0 {
+		value := now.Add(policy.duration)
+		expiresAt = &value
+	}
+	share, err := s.DB.CreateConversationShareWithResources(r.Context(), id, principal.UserID, conversationID,
+		store.ConversationSnapshotVersion, snapshot, resources, now, expiresAt, policy.singleUse)
+	if err != nil {
+		if cleanupErr := files.Delete(id); cleanupErr != nil {
+			s.Logger.Error("remove failed share resources", "shareId", id, "error", cleanupErr)
+		}
+		s.writeInternal(w, "create share", err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, conversationShareRecordResponseFromStore(share, shareURL))

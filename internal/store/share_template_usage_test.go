@@ -15,9 +15,8 @@ func TestShareTemplateUsageWindowsAndDistinctShares(t *testing.T) {
 	if err := db.StartShareTemplateObservation(t.Context(), []string{current, historical, unseen}, started); err != nil {
 		t.Fatal(err)
 	}
-	one, two := genericTestShare(t), genericTestShare(t)
-	one.Title = "<script>not HTML</script>"
-	if _, err := db.CreateShareWithResources(t.Context(), one, nil); err != nil {
+	one, err := db.CreateConversationShare(t.Context(), "owner", "chat", 1, []byte(`{"version":1,"title":"Private"}`), started, nil, false)
+	if err != nil {
 		t.Fatal(err)
 	}
 	for _, event := range []struct {
@@ -27,7 +26,7 @@ func TestShareTemplateUsageWindowsAndDistinctShares(t *testing.T) {
 		{current, one.ID, now.AddDate(0, 0, -31)},
 		{current, one.ID, now.AddDate(0, 0, -10)},
 		{current, one.ID, now.AddDate(0, 0, -1)},
-		{current, one.ID, now}, {current, two.ID, now},
+		{current, one.ID, now}, {current, "share_other", now},
 		{current, "", now}, {historical, "", now},
 	} {
 		if err := db.RecordShareTemplateUsage(t.Context(), event.set, event.id, event.at); err != nil {
@@ -77,7 +76,7 @@ func TestShareTemplateUsageWindowsAndDistinctShares(t *testing.T) {
 		t.Fatalf("items=%+v err=%v", items, err)
 	}
 	for _, item := range items {
-		if item.ID == one.ID && (item.Title != one.Title || item.RenderCount != 11) {
+		if item.ID == one.ID && (item.Title != "历史对话分享" || item.RenderCount != 11) {
 			t.Fatalf("detail=%+v", item)
 		}
 	}
